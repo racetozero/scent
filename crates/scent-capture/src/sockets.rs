@@ -40,7 +40,8 @@ pub struct Sock {
     pub local: Endpoint,
     pub remote: Option<Endpoint>,
     pub state: State,
-    pub pids: Vec<u32>,
+    /// The owning process, when scent could read it.
+    pub pid: Option<u32>,
 }
 
 #[cfg(target_os = "linux")]
@@ -57,8 +58,6 @@ mod imp {
         /// Read `/proc/<pid>/net` (another network namespace) instead of
         /// `/proc/self/net`.
         netns_pid: Option<u32>,
-        /// Scan only these processes for socket inodes.
-        pids: Option<Vec<u32>>,
         inodes: HashMap<u64, u32>,
         /// Inodes a whole sweep did not find (no readable process holds
         /// them); not looked for again while they last.
@@ -69,11 +68,9 @@ mod imp {
         sweep: Vec<u32>,
         sweep_wanted: HashSet<u64>,
         sweep_cost: Duration,
-        /// When the last sweep ended, and how long it took; the next waits
-        /// five times that (2 to 200 ms) so a busy host does not spend a
-        /// core on them.
-        swept: Option<Instant>,
-        scan_cost: Duration,
+        /// The next sweep waits five times the last one's time (2 to 200
+        /// ms), so a busy host does not spend a core on them.
+        next_sweep: Instant,
         /// The highest pid when the last sweep began, and the newest socket
         /// owners: scanned first on every refresh (see `refresh`).
         newest: u32,
@@ -144,27 +141,16 @@ mod imp {
         }
     }
 
-    fn numeric_dirs(path: &str) -> Vec<u32> {
-        std::fs::read_dir(path)
-            .map(|dir| {
-                dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     impl Table {
-        pub fn new(netns_pid: Option<u32>, pids: Option<Vec<u32>>) -> Self {
+        pub fn new(netns_pid: Option<u32>) -> Self {
             Self {
                 netns_pid,
-                pids,
                 inodes: HashMap::new(),
                 unresolved: HashSet::new(),
                 sweep: Vec::new(),
                 sweep_wanted: HashSet::new(),
                 sweep_cost: Duration::ZERO,
-                swept: None,
-                scan_cost: Duration::ZERO,
+                next_sweep: Instant::now(),
                 newest: 0,
                 recent: VecDeque::new(),
                 socks: Vec::new(),
@@ -254,10 +240,9 @@ mod imp {
                 // (processes newer than the sweep, recent socket owners), then
                 // goes on with the sweep of every process, each for at most
                 // SCAN_BUDGET, newest first.
-                let started = Instant::now();
-                let deadline = started + SCAN_BUDGET;
+                let deadline = Instant::now() + SCAN_BUDGET;
                 let mut missing = wanted;
-                let mut pids = self.pids.clone().unwrap_or_else(|| numeric_dirs("/proc"));
+                let mut pids = crate::procs::proc_pids();
                 pids.sort_unstable();
                 let mut likely: Vec<u32> = pids
                     .iter()
@@ -265,11 +250,7 @@ mod imp {
                     .filter(|pid| *pid > self.newest || self.recent.contains(pid))
                     .collect();
                 self.scan_fds(&mut likely, &mut missing, &table, deadline);
-                let wait = (self.scan_cost * 5)
-                    .clamp(Duration::from_millis(2), Duration::from_millis(200));
-                if self.sweep.is_empty()
-                    && !missing.is_empty()
-                    && self.swept.is_none_or(|at| at.elapsed() >= wait)
+                if self.sweep.is_empty() && !missing.is_empty() && Instant::now() >= self.next_sweep
                 {
                     self.newest = pids.last().copied().unwrap_or(0);
                     self.sweep = pids;
@@ -286,8 +267,9 @@ mod imp {
                         self.sweep_wanted
                             .retain(|inode| !inodes.contains_key(inode));
                         self.unresolved = std::mem::take(&mut self.sweep_wanted);
-                        self.swept = Some(Instant::now());
-                        self.scan_cost = self.sweep_cost;
+                        self.next_sweep = Instant::now()
+                            + (self.sweep_cost * 5)
+                                .clamp(Duration::from_millis(2), Duration::from_millis(200));
                     } else {
                         self.sweep = sweep;
                     }
@@ -298,17 +280,12 @@ mod imp {
             }
             self.socks.clear();
             for &(proto, local, remote, state, inode) in &self.raw {
-                let pids = self
-                    .inodes
-                    .get(&inode)
-                    .map(|&pid| vec![pid])
-                    .unwrap_or_default();
                 self.socks.push(Sock {
                     proto,
                     local,
                     remote,
                     state,
-                    pids,
+                    pid: self.inodes.get(&inode).copied(),
                 });
             }
             Some(&self.socks)
@@ -326,7 +303,7 @@ mod imp {
     }
 
     impl Table {
-        pub fn new(_netns_pid: Option<u32>, _pids: Option<Vec<u32>>) -> Self {
+        pub fn new(_netns_pid: Option<u32>) -> Self {
             Self { socks: Vec::new() }
         }
 
@@ -358,7 +335,7 @@ mod imp {
                                 TcpState::TimeWait => State::TimeWait,
                                 _ => State::Other,
                             },
-                            pids: info.associated_pids,
+                            pid: info.associated_pids.first().copied(),
                         }
                     }
                     ProtocolSocketInfo::Udp(udp) => Sock {
@@ -366,7 +343,7 @@ mod imp {
                         local: Endpoint::new(canonical(udp.local_addr), udp.local_port),
                         remote: None,
                         state: State::Udp,
-                        pids: info.associated_pids,
+                        pid: info.associated_pids.first().copied(),
                     },
                 };
                 self.socks.push(sock);
@@ -390,13 +367,13 @@ pub fn owner(
     local: &Endpoint,
     remote: &Endpoint,
 ) -> Option<(u32, bool)> {
-    let owned = |s: &&Sock| s.proto == proto && !s.pids.is_empty();
+    let owned = |s: &&Sock| s.proto == proto && s.pid.is_some();
     if let Some(s) = socks
         .iter()
         .filter(owned)
         .find(|s| s.local == *local && s.remote == Some(*remote))
     {
-        return s.pids.first().map(|&pid| (pid, true));
+        return s.pid.map(|pid| (pid, true));
     }
     socks
         .iter()
@@ -407,7 +384,7 @@ pub fn owner(
                 s.local.port == local.port && s.local.ip.is_unspecified() && s.remote.is_none()
             })
         })
-        .and_then(|s| s.pids.first().map(|&pid| (pid, false)))
+        .and_then(|s| s.pid.map(|pid| (pid, false)))
 }
 
 struct Tracked {
@@ -419,7 +396,6 @@ struct Tracked {
 /// Turns socket table reads into flows (TCP only).
 pub struct Poller {
     table: Table,
-    procs: crate::procs::Procs,
     flows: HashMap<(Endpoint, Endpoint), Tracked>,
     next_id: u64,
     round: u64,
@@ -440,7 +416,6 @@ impl Poller {
     pub fn new(table: Table, syn_timeout: Ts) -> Self {
         Self {
             table,
-            procs: crate::procs::Procs::new(),
             flows: HashMap::new(),
             next_id: 1,
             round: 0,
@@ -450,7 +425,9 @@ impl Poller {
     }
 
     /// Read the table once and append the flows that changed.
-    pub fn poll(&mut self, now: Ts, out: &mut Vec<Event>) {
+    /// Turn one table read into flow events; `new_pids` gets the processes
+    /// seen owning a flow for the first time, to read while they live.
+    pub fn poll(&mut self, now: Ts, out: &mut Vec<Event>, new_pids: &mut Vec<u32>) {
         let Some(socks) = self.table.refresh() else {
             // Skip the round: an unreadable table is not every flow closing.
             if !self.unreadable {
@@ -511,16 +488,14 @@ impl Poller {
                 now.saturating_sub(tracked.flow.first_seen),
                 self.syn_timeout,
             );
-            let pid = sock.pids.first().copied();
+            let pid = sock.pid;
             if let Some(pid) = pid
                 && Some(pid) != tracked.flow.pid
             {
                 // Read the process while it is alive (a short command may be
                 // gone before the next process refresh); once per flow and
                 // pid, not on every poll.
-                if let Some(info) = self.procs.get(pid) {
-                    out.push(Event::Proc(info));
-                }
+                new_pids.push(pid);
             }
             // A socket that outlives its process (FIN-WAIT) keeps the old pid.
             let pid = pid.or(tracked.flow.pid);
@@ -556,17 +531,22 @@ impl Poller {
 }
 
 pub(crate) fn spawn_poller(options: &Options, shared: Arc<Shared>) -> JoinHandle<()> {
-    let table = Table::new(options.netns_pid, options.owner_pids.clone());
+    let table = Table::new(options.netns_pid);
     let mut poller = Poller::new(table, options.tracker.syn_timeout);
     let poll = options.poll;
     std::thread::Builder::new()
         .name("scent-sockets".into())
         .spawn(move || {
             let mut out = Vec::new();
+            let mut pids = Vec::new();
             loop {
                 let started = Instant::now();
                 let stopping = shared.stopped();
-                poller.poll(event::now(), &mut out);
+                poller.poll(event::now(), &mut out, &mut pids);
+                if !pids.is_empty() {
+                    let requests = pids.drain(..).map(crate::attrib::Request::Pid).collect();
+                    let _ = shared.owners.send(requests);
+                }
                 if !shared.send(std::mem::take(&mut out)) || stopping {
                     break;
                 }
@@ -610,7 +590,7 @@ mod owner_tests {
             local: Endpoint::new(ip(2), local),
             remote: remote.map(|(last, port)| Endpoint::new(ip(last), port)),
             state,
-            pids: vec![pid],
+            pid: Some(pid),
         }
     }
 

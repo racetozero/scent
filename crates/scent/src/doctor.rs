@@ -79,9 +79,9 @@ pub async fn run(args: DoctorArgs, agent: bool) -> Result<i32, Failure> {
         }),
     }
 
-    let mut table = scent_capture::sockets::Table::new(None, None);
+    let mut table = scent_capture::sockets::Table::new(None);
     let socks = table.refresh().unwrap_or_default();
-    let owned = socks.iter().filter(|s| !s.pids.is_empty()).count();
+    let owned = socks.iter().filter(|s| s.pid.is_some()).count();
     checks.push(check(
         "sockets",
         !socks.is_empty(),

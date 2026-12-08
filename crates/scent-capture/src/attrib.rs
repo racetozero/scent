@@ -24,16 +24,14 @@ const PROCESS_REFRESH: Duration = Duration::from_millis(500);
 /// back to back.
 const LOOK_FOR: Duration = Duration::from_millis(300);
 
-/// What a capture thread asks the attribution thread. (Windows without
-/// Npcap has no capture thread, only the socket poller.)
+/// What a capture thread or the socket poller asks the attribution thread.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(all(windows, not(feature = "npcap")), allow(dead_code))]
 pub(crate) enum Request {
-    /// Find the owner of the socket with this local and remote end.
+    /// Find the owner of the socket with this local and remote end. (Windows
+    /// without Npcap has no capture thread to ask.)
+    #[cfg_attr(all(windows, not(feature = "npcap")), allow(dead_code))]
     Local(Proto, Endpoint, Endpoint),
-    /// Read this process now, before it exits (backends that report the
-    /// process of each packet).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Read this process now, before it exits.
     Pid(u32),
 }
 
@@ -42,8 +40,7 @@ pub(crate) fn spawn(
     rx: Receiver<Vec<Request>>,
     shared: Arc<Shared>,
 ) -> JoinHandle<()> {
-    let mut table = Table::new(options.netns_pid, options.owner_pids.clone());
-    let only = options.owner_pids.clone();
+    let mut table = Table::new(options.netns_pid);
     let pod_uid = options.pod_uid.clone();
     std::thread::Builder::new()
         .name("scent-owners".into())
@@ -95,7 +92,7 @@ pub(crate) fn spawn(
                 if Instant::now() >= next_procs {
                     next_procs = Instant::now() + PROCESS_REFRESH;
                     let pod = pod_uid.as_deref().map(crate::procs::pod_pids);
-                    for info in procs.refresh(pod.as_deref().or(only.as_deref())) {
+                    for info in procs.refresh(pod.as_deref()) {
                         events.push(Event::Proc(info));
                     }
                 }

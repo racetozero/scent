@@ -80,15 +80,6 @@ pub fn handshake_len(hs: &[u8]) -> Option<usize> {
     }
 }
 
-fn clean_name(raw: &[u8]) -> Option<String> {
-    if raw.is_empty() || raw.len() > 253 || !raw.iter().all(u8::is_ascii_graphic) {
-        return None;
-    }
-    let name = String::from_utf8_lossy(raw).to_ascii_lowercase();
-    let name = name.trim_end_matches('.');
-    (!name.is_empty()).then(|| name.to_owned())
-}
-
 /// Parse a complete ClientHello handshake message (starting with type 1).
 pub fn parse_handshake(hs: &[u8]) -> Option<Hello> {
     let need = handshake_len(hs)?;
@@ -114,7 +105,7 @@ pub fn parse_handshake(hs: &[u8]) -> Option<Hello> {
                 // server_name_list: list length, then (type, length, name).
                 if data.get(2) == Some(&0) {
                     let name_len = u16_at(data, 3)?;
-                    hello.sni = clean_name(data.get(5..5 + name_len)?);
+                    hello.sni = crate::addr::host_name(data.get(5..5 + name_len)?);
                 }
             }
             16 => {

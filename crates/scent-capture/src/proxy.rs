@@ -277,7 +277,8 @@ async fn handle(
     };
     let mut record = ProxyRecord {
         ts: started,
-        host: host.to_ascii_lowercase(),
+        host: scent_core::addr::host_name(host.as_bytes())
+            .unwrap_or_else(|| host.to_ascii_lowercase()),
         port,
         ip: None,
         status: Status::Open,

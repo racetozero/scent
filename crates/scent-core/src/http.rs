@@ -14,14 +14,6 @@ const METHODS: [&[u8]; 9] = [
     b"TRACE ",
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    /// The host without the port.
-    pub host: String,
-    /// The request was a proxy `CONNECT` (or an absolute-form proxy request).
-    pub via_proxy: bool,
-}
-
 pub fn looks_like_request(data: &[u8]) -> bool {
     METHODS.iter().any(|m| data.starts_with(m))
 }
@@ -41,8 +33,7 @@ fn host_only(authority: &[u8]) -> Option<String> {
                 }
             })
     };
-    let ok = !host.is_empty() && host.len() <= 253 && host.bytes().all(|b| b.is_ascii_graphic());
-    ok.then(|| host.to_ascii_lowercase())
+    crate::addr::host_name(host.as_bytes())
 }
 
 /// The longest request head scent reads.
@@ -53,9 +44,10 @@ pub fn head_complete(data: &[u8]) -> bool {
     memchr::memmem::find(data, b"\r\n\r\n").is_some()
 }
 
-/// Read the request head in `data`. Returns `None` when it is not a request
-/// or has no host (yet).
-pub fn parse(data: &[u8]) -> Option<Request> {
+/// The host (without the port) of the request head in `data`: from a proxy
+/// `CONNECT` or absolute-form target, else the Host header. `None` when it is
+/// not a request or has no host (yet).
+pub fn parse(data: &[u8]) -> Option<String> {
     if !looks_like_request(data) {
         return None;
     }
@@ -66,18 +58,12 @@ pub fn parse(data: &[u8]) -> Option<Request> {
     let method = parts.next()?;
     let target = parts.next()?;
     if method == b"CONNECT" {
-        return Some(Request {
-            host: host_only(target)?,
-            via_proxy: true,
-        });
+        return host_only(target);
     }
     for scheme in [&b"http://"[..], b"https://"] {
         if let Some(rest) = target.strip_prefix(scheme) {
             let end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
-            return Some(Request {
-                host: host_only(&rest[..end])?,
-                via_proxy: true,
-            });
+            return host_only(&rest[..end]);
         }
     }
     let mut at = line_end;
@@ -89,10 +75,7 @@ pub fn parse(data: &[u8]) -> Option<Request> {
             break;
         }
         if header.len() > 5 && header[..5].eq_ignore_ascii_case(b"host:") {
-            return Some(Request {
-                host: host_only(&header[5..])?,
-                via_proxy: false,
-            });
+            return host_only(&header[5..]);
         }
         at = end;
     }
@@ -107,28 +90,16 @@ mod tests {
     fn reads_the_host_header() {
         let r =
             parse(b"GET /x HTTP/1.1\r\nUser-Agent: a\r\nHOST: Example.COM:8080\r\n\r\n").unwrap();
-        assert_eq!(
-            r,
-            Request {
-                host: "example.com".into(),
-                via_proxy: false
-            }
-        );
+        assert_eq!(r, "example.com");
     }
 
     #[test]
     fn reads_proxy_targets() {
         let r = parse(b"CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\n\r\n")
             .unwrap();
-        assert_eq!(
-            r,
-            Request {
-                host: "api.github.com".into(),
-                via_proxy: true
-            }
-        );
+        assert_eq!(r, "api.github.com");
         let r = parse(b"GET http://[2001:db8::1]:80/a HTTP/1.1\r\n\r\n").unwrap();
-        assert_eq!(r.host, "2001:db8::1");
+        assert_eq!(r, "2001:db8::1");
     }
 
     #[test]

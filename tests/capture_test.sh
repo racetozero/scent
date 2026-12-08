@@ -73,6 +73,22 @@ check "(.data.destinations + (.data.unattributed // []))[] | select(.name == \"$
 check "(.data.destinations + (.data.unattributed // []))[] | select(.name == \"$peer\" and .port == 8082 and .status == \"rejected\")" "an ICMP prohibited answer is rejected"
 check ".data.destinations[] | select(.name == \"$peer\" and .port == 8083 and .status == \"no_reply\")" "a silent drop is no reply"
 check '[.data.destinations[] | select(.processes | index("curl"))] | length >= 2' "slower attempts are attributed to curl"
+# IPv6 end to end over ::1 (the runner has no outside IPv6): a served port
+# and a closed one, captured with --loopback on this host.
+if [ "$mode" = host ] && grep -q '^0\{31\}1 ' /proc/net/if_inet6 2>/dev/null; then
+    v6="$(mktemp)"
+    "$scent" run --agent --loopback -- sh -c '
+        python3 -m http.server --bind ::1 8091 >/dev/null 2>&1 & server=$!
+        sleep 1
+        curl -s -o /dev/null -m 3 -g "http://[::1]:8091/"
+        curl -s -o /dev/null -m 3 -g "http://[::1]:8092/"
+        kill $server' > "$v6"
+    main="$result" result="$v6"
+    check '(.data.destinations + (.data.unattributed // []))[] | select(.name == "::1" and .port == 8091 and .verdict == "allowed" and .direction == "egress")' "IPv6: a served port is the client's allowed egress"
+    check '(.data.destinations + (.data.unattributed // []))[] | select(.name == "::1" and .port == 8092 and .status == "refused")' "IPv6: a closed port is refused"
+    result="$main"
+    rm -f "$v6"
+fi
 if [ "$failed" -ne 0 ]; then
     echo "destinations:"
     jq -c '.data.destinations[] | {name, port, status, verdict, via, processes}' "$result"

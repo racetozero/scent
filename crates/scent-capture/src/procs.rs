@@ -67,21 +67,21 @@ pub fn pod_uid_from_cgroup(text: &str) -> Option<String> {
     }
 }
 
+/// The pids under `/proc` (none where there is no procfs).
+pub(crate) fn proc_pids() -> Vec<u32> {
+    std::fs::read_dir("/proc")
+        .map(|dir| {
+            dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Node mode: the processes of the pod with this UID, from their cgroups.
 pub fn pod_pids(uid: &str) -> Vec<u32> {
     let wanted = uid.to_ascii_lowercase();
     let mut pids = Vec::new();
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return pids;
-    };
-    for entry in dir.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
-            continue;
-        };
+    for pid in proc_pids() {
         let Ok(cgroup) = std::fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
             continue;
         };
@@ -158,15 +158,7 @@ mod imp {
 
         /// New or replaced processes since the last call.
         pub fn refresh(&mut self, only: Option<&[u32]>) -> Vec<ProcInfo> {
-            let pids: Vec<u32> = match only {
-                Some(pids) => pids.to_vec(),
-                None => std::fs::read_dir("/proc")
-                    .map(|dir| {
-                        dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            };
+            let pids = only.map_or_else(super::proc_pids, <[u32]>::to_vec);
             let mut fresh = Vec::new();
             let mut alive = HashMap::with_capacity(pids.len());
             for pid in pids {

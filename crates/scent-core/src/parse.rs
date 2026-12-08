@@ -399,6 +399,23 @@ pub(crate) mod build {
         p.extend_from_slice(&t);
         p
     }
+
+    /// An ICMPv6 destination unreachable (type 1) quoting `original`.
+    pub fn icmp_unreachable_v6(
+        router: [u8; 16],
+        to: [u8; 16],
+        code: u8,
+        original: &[u8],
+    ) -> Vec<u8> {
+        let mut p = vec![0x60, 0, 0, 0];
+        p.extend_from_slice(&((8 + original.len()) as u16).to_be_bytes());
+        p.extend_from_slice(&[58, 64]);
+        p.extend_from_slice(&router);
+        p.extend_from_slice(&to);
+        p.extend_from_slice(&[1, code, 0, 0, 0, 0, 0, 0]);
+        p.extend_from_slice(original);
+        p
+    }
 }
 
 #[cfg(test)]

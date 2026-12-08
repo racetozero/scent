@@ -1,6 +1,6 @@
 //! How long one socket-table read takes on this machine.
 fn main() {
-    let mut table = scent_capture::sockets::Table::new(None, None);
+    let mut table = scent_capture::sockets::Table::new(None);
     let mut times = Vec::new();
     let mut count = 0;
     for _ in 0..20 {

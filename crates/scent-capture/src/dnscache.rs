@@ -34,11 +34,7 @@ pub(crate) fn parse(json: &str) -> Vec<(String, IpAddr)> {
             if kind != 1 && kind != 28 {
                 return None;
             }
-            let name = item
-                .get("Entry")?
-                .as_str()?
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
+            let name = scent_core::addr::host_name(item.get("Entry")?.as_str()?.as_bytes())?;
             let ip = item.get("Data")?.as_str()?.parse().ok()?;
             Some((name, ip))
         })

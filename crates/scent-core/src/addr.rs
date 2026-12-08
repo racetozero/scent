@@ -19,6 +19,16 @@ pub fn canonical(ip: std::net::IpAddr) -> std::net::IpAddr {
     ip
 }
 
+/// A host name as every source names it (TLS SNI, HTTP Host, proxy
+/// requests, OS DNS caches): lowercase, without the trailing root dot, so
+/// `Example.COM.` and `example.com` group as one destination. `None` for
+/// anything that is not printable ASCII of at most 253 bytes.
+pub fn host_name(raw: &[u8]) -> Option<String> {
+    let raw = raw.strip_suffix(b".").unwrap_or(raw);
+    let ok = !raw.is_empty() && raw.len() <= 253 && raw.iter().all(u8::is_ascii_graphic);
+    ok.then(|| String::from_utf8_lossy(raw).to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod canonical_tests {
     use super::canonical;
@@ -31,5 +41,13 @@ mod canonical_tests {
         assert_eq!(c("::"), "::");
         assert_eq!(c("::1"), "::1");
         assert_eq!(c("2001:db8::1"), "2001:db8::1");
+    }
+
+    #[test]
+    fn host_names_lose_case_and_the_root_dot() {
+        let h = |s: &str| super::host_name(s.as_bytes());
+        assert_eq!(h("Example.COM.").as_deref(), Some("example.com"));
+        assert_eq!(h("."), None);
+        assert_eq!(h("bad name"), None);
     }
 }

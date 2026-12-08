@@ -362,11 +362,18 @@ impl Tracker {
         }
     }
 
-    fn src_is_local(&self, src: &IpAddr, dst: &IpAddr, hint: Hint) -> bool {
-        match (self.local.contains(src), self.local.contains(dst)) {
+    /// Whether the packet's source is this host's side of the flow. When both
+    /// ends are here (loopback, or the host's own address), the side that
+    /// started the flow is the local client; packets of an existing flow are
+    /// matched in either orientation, so this only orients new flows.
+    fn src_is_local(&self, src: &IpAddr, dst: &IpAddr, hint: Hint, initiator_is_src: bool) -> bool {
+        // 127.0.0.53 (systemd-resolved) is never in the interface list.
+        let here = |ip: &IpAddr| ip.is_loopback() || self.local.contains(ip);
+        match (here(src), here(dst)) {
             (true, false) => true,
             (false, true) => false,
-            _ => hint != Hint::Incoming,
+            (true, true) => initiator_is_src,
+            (false, false) => hint != Hint::Incoming,
         }
     }
 
@@ -381,7 +388,7 @@ impl Tracker {
         dst: Endpoint,
         (initiator_is_src, inferred): (bool, bool),
     ) -> Option<(u32, bool)> {
-        let src_local = self.src_is_local(&src.ip, &dst.ip, meta.hint);
+        let src_local = self.src_is_local(&src.ip, &dst.ip, meta.hint, initiator_is_src);
         let (local, remote) = if src_local { (src, dst) } else { (dst, src) };
         let key = FlowKey {
             proto,
@@ -589,7 +596,7 @@ impl Tracker {
             } else {
                 tcp.server_payload += payload.len() as u64;
             }
-            if sport == 53 || dport == 53 {
+            if packet.is_dns() {
                 // DNS over TCP: a 2-byte length, then the message.
                 dns_message = payload.get(2..).and_then(dns::parse);
             }
@@ -625,7 +632,7 @@ impl Tracker {
         if from_client && s.inspect.is_some() && !payload.is_empty() {
             inspect_quic(s, payload);
         }
-        if (sport == 53 || dport == 53)
+        if packet.is_dns()
             && let Some(message) = dns::parse(payload)
         {
             self.on_dns(meta.ts, src, dst, message);
@@ -805,7 +812,7 @@ fn inspect_tcp(s: &mut Slot, seq: u32, payload: &[u8]) {
     let next_seq = seq.wrapping_add(payload.len() as u32);
     if http {
         match http::parse(&buf) {
-            Some(request) => s.flow.http_host = Some(request.host),
+            Some(host) => s.flow.http_host = Some(host),
             // Headers so far, no Host yet: wait for the rest of the head.
             None if !http::head_complete(&buf) && buf.len() < http::MAX_HEAD => {
                 let buf = buf.into_owned();
@@ -1001,6 +1008,42 @@ mod tests {
         f.sort_by_key(|f| f.key.remote.port);
         assert_eq!(f[0].status, Status::Rejected);
         assert_eq!(f[1].status, Status::Refused);
+    }
+
+    #[test]
+    fn ipv6_flows_get_the_same_outcomes() {
+        let me: [u8; 16] = "2001:db8::2"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets();
+        let web: [u8; 16] = "2606:2800:220:1::248"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets();
+        let mut t = Tracker::new(Config::default());
+        t.set_local([IpAddr::from(me)]);
+        let syn = |port| tcp_v6(me, 40000 + port, web, port, SYN);
+        feed(&mut t, 0, &syn(443));
+        feed(&mut t, 1, &tcp_v6(web, 443, me, 40443, SYN | ACK));
+        feed(&mut t, 2, &syn(25));
+        feed(&mut t, 3, &tcp_v6(web, 25, me, 40025, RST | ACK));
+        feed(&mut t, 4, &syn(22));
+        feed(&mut t, 5, &icmp_unreachable_v6(web, me, 1, &syn(22)));
+        let mut f = flows(&mut t, 6);
+        f.sort_by_key(|f| f.key.remote.port);
+        let got: Vec<_> = f
+            .iter()
+            .map(|f| (f.key.remote.port, f.direction, f.status))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (22, Direction::Egress, Status::Rejected),
+                (25, Direction::Egress, Status::Refused),
+                (443, Direction::Egress, Status::Open),
+            ]
+        );
+        assert!(f.iter().all(|f| f.key.remote.ip == IpAddr::from(web)));
     }
 
     #[test]
@@ -1385,6 +1428,57 @@ mod tests {
         flows(&mut t, 1);
         flows(&mut t, Config::default().done_timeout + SECOND);
         assert_eq!(t.stats().flows, 0);
+    }
+
+    /// Linux keeps only the received copy of a loopback packet, so every
+    /// packet says "incoming"; the client is the side that started the flow.
+    #[test]
+    fn a_connection_between_two_local_ends_is_the_clients_egress() {
+        let lo = [127, 0, 0, 1];
+        let mut t = Tracker::new(Config::default());
+        t.set_local([IpAddr::V4(Ipv4Addr::from(lo))]);
+        let incoming = |at| Meta {
+            hint: Hint::Incoming,
+            ..Meta::at(at)
+        };
+        for (at, packet) in [
+            (0, tcp_v4(lo, 40400, lo, 8080, 1, SYN, b"")),
+            (1, tcp_v4(lo, 8080, lo, 40400, 1, SYN | ACK, b"")),
+            (2, tcp_v4(lo, 40400, lo, 8080, 2, ACK, b"")),
+            // A lookup to systemd-resolved, which is not an interface address.
+            (
+                3,
+                udp_v4(
+                    lo,
+                    40500,
+                    [127, 0, 0, 53],
+                    53,
+                    &dns::build::query(7, "example.com", 1),
+                ),
+            ),
+        ] {
+            t.ingest(&incoming(at), Link::Raw, &packet);
+        }
+        let mut locals = Vec::new();
+        t.take_new_locals(&mut locals);
+        let ports: Vec<_> = locals.iter().map(|l| (l.1.port, l.2.port)).collect();
+        assert_eq!(
+            ports,
+            [(40400, 8080), (40500, 53)],
+            "owners are asked for the clients"
+        );
+        let f = flows(&mut t, 4);
+        let tcp = f.iter().find(|f| f.key.proto == Proto::Tcp).unwrap();
+        assert_eq!(
+            (tcp.direction, tcp.key.local.port, tcp.status),
+            (Direction::Egress, 40400, Status::Open)
+        );
+        assert_eq!((tcp.tx_packets, tcp.rx_packets), (2, 1));
+        let udp = f.iter().find(|f| f.key.proto == Proto::Udp).unwrap();
+        assert_eq!(
+            (udp.direction, udp.key.remote.port),
+            (Direction::Egress, 53)
+        );
     }
 
     #[test]

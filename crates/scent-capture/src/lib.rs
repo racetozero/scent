@@ -99,8 +99,6 @@ pub struct Options {
     pub ifindexes: Vec<u32>,
     /// Node mode: read sockets from the network namespace of this process.
     pub netns_pid: Option<u32>,
-    /// Look for socket owners among these processes only (faster).
-    pub owner_pids: Option<Vec<u32>>,
     /// Node mode: report the processes of the pod with this UID, found by
     /// cgroup on every process refresh (its processes come and go).
     pub pod_uid: Option<String>,
@@ -118,7 +116,6 @@ impl Default for Options {
             local_addrs: None,
             ifindexes: Vec::new(),
             netns_pid: None,
-            owner_pids: None,
             pod_uid: None,
         }
     }
@@ -215,7 +212,6 @@ pub fn host_name() -> String {
 pub(crate) struct Shared {
     pub tx: Sender,
     pub stop: Arc<AtomicBool>,
-    #[cfg_attr(all(windows, not(feature = "npcap")), allow(dead_code))]
     pub owners: std::sync::mpsc::Sender<Vec<attrib::Request>>,
 }
 
