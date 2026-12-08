@@ -102,6 +102,13 @@ pub struct Row {
     pub attempts: u32,
 }
 
+impl Row {
+    /// A later DNS answer for the remote address may still name it.
+    fn awaits_name(&self) -> bool {
+        self.host.is_none() && self.flow.direction == Direction::Egress
+    }
+}
+
 /// How a row relates to the scope of its source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -132,8 +139,6 @@ pub struct DnsEntry {
     pub cnames: Vec<String>,
     pub first_seen: Ts,
     pub last_seen: Ts,
-    #[serde(skip)]
-    pub sources: Vec<SourceId>,
     /// The client sockets that asked (at most 16), to tie a failed lookup to
     /// the process that made it.
     #[serde(skip)]
@@ -302,7 +307,7 @@ impl Store {
                 .entry((row.source, key.proto, key.local))
                 .or_default()
                 .push(at);
-            if row.host.is_none() && row.flow.direction == Direction::Egress {
+            if row.awaits_name() {
                 self.unnamed.entry(key.remote.ip).or_default().push(at);
             }
         }
@@ -450,12 +455,11 @@ impl Store {
         } else {
             (None, Via::Ip)
         };
-        let ip = row.flow.key.remote.ip;
-        let unnamed = host.is_none() && row.flow.direction == Direction::Egress;
         let row = &mut self.rows[at as usize];
         row.host = host;
         row.via = via;
-        if unnamed {
+        if row.awaits_name() {
+            let ip = row.flow.key.remote.ip;
             self.unnamed.entry(ip).or_default().push(at);
         }
     }
@@ -494,9 +498,6 @@ impl Store {
         // network) does not undo a name that resolved.
         if resolved || entry.answered == 0 || !record.answered || record.rcode != 0 {
             entry.last = record.rcode_name().to_owned();
-        }
-        if !entry.sources.contains(&source) {
-            entry.sources.push(source);
         }
         let client = (source, record.client);
         if entry.clients.len() < 16 && !entry.clients.contains(&client) {

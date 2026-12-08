@@ -214,6 +214,7 @@ pub fn host_name() -> String {
 pub(crate) struct Shared {
     pub tx: Sender,
     pub stop: Arc<AtomicBool>,
+    #[cfg_attr(all(windows, not(feature = "npcap")), allow(dead_code))]
     pub owners: std::sync::mpsc::Sender<Vec<attrib::Request>>,
 }
 

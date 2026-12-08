@@ -36,8 +36,11 @@ const JOB_POD_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 /// The probe's first line (its Hello, or an End with the reason it failed).
 const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+/// One API call around a probe start (create, patch, delete): the client
+/// sets no read timeout, so a server that stops answering would hang it.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest one probe start takes; past it, the start fails even when an
-/// API call hangs (the client sets no read timeout).
+/// API call hangs.
 pub const START_TIMEOUT: Duration = Duration::from_secs(
     JOB_POD_TIMEOUT.as_secs() + READY_TIMEOUT.as_secs() + HELLO_TIMEOUT.as_secs(),
 );
@@ -228,8 +231,11 @@ impl ProbeOptions {
     }
 }
 
-/// Every permission scent needs, as (verb, API group, resource,
-/// subresource, why): `scent doctor --k8s` checks this list.
+/// The permissions every capture needs (pods, and each --via mode), as
+/// (verb, API group, resource, subresource, why): `scent doctor --k8s`
+/// checks this list, and a failed one makes scent not ready. A workload
+/// target also needs `get` on its own kind (and a CronJob `list` on jobs);
+/// those are left out, so a user who may read only deployments still passes.
 pub const PERMISSIONS: [(&str, &str, &str, Option<&str>, &str); 7] = [
     ("list", "", "pods", None, "resolve workloads to pods"),
     ("get", "", "pods", None, "wait for the probe to run"),
@@ -697,11 +703,16 @@ impl Cluster {
         }))
         .map_err(|e| Error::new(Kind::Invalid, format!("cannot build the probe job: {e}")))?;
         let jobs: Api<Job> = Api::namespaced(self.client.clone(), &namespace);
-        let created = jobs.create(&PostParams::default(), &job).await.map_err(|e| {
-            api(&format!("cannot create a privileged probe job in namespace {namespace}"), e).fix(
-                "Node mode needs `create`, `patch` and `delete` on jobs, `get` and `list` on pods, and a namespace that allows privileged pods (pod-security.kubernetes.io/enforce=privileged). Choose one with --probe-namespace, or use --via ephemeral.",
-            )
-        })?;
+        // Should the create time out after the server made the Job, the
+        // probe is never attached and the Job ends at its start deadline.
+        let created = tokio::time::timeout(CALL_TIMEOUT, jobs.create(&PostParams::default(), &job))
+            .await
+            .map_err(|_| start_timeout(name))?
+            .map_err(|e| {
+                api(&format!("cannot create a privileged probe job in namespace {namespace}"), e).fix(
+                    "Node mode needs `create`, `patch` and `delete` on jobs, `get` and `list` on pods, and a namespace that allows privileged pods (pod-security.kubernetes.io/enforce=privileged). Choose one with --probe-namespace, or use --via ephemeral.",
+                )
+            })?;
         let job_name = created.metadata.name.clone().unwrap_or_default();
         let cleanup = NodeJob {
             api: jobs,
@@ -735,13 +746,16 @@ impl Cluster {
                 let deadline = options.max_duration + Duration::from_secs(60);
                 let patch =
                     serde_json::json!({ "spec": { "activeDeadlineSeconds": deadline.as_secs() } });
-                match cleanup
-                    .api
-                    .patch(&job_name, &PatchParams::default(), &Patch::Merge(&patch))
-                    .await
-                {
-                    Ok(_) => Ok(probe),
-                    Err(e) => {
+                let patched = tokio::time::timeout(
+                    CALL_TIMEOUT,
+                    cleanup
+                        .api
+                        .patch(&job_name, &PatchParams::default(), &Patch::Merge(&patch)),
+                )
+                .await;
+                match patched {
+                    Ok(Ok(_)) => Ok(probe),
+                    Ok(Err(e)) => {
                         probe.stop().await;
                         Err(api(
                             &format!("cannot extend the deadline of probe job {job_name}"),
@@ -750,6 +764,10 @@ impl Cluster {
                         .fix(
                             "Node mode needs `patch` on jobs too; check with `scent doctor --k8s`.",
                         ))
+                    }
+                    Err(_) => {
+                        probe.stop().await;
+                        Err(start_timeout(name))
                     }
                 }
             }
@@ -1050,7 +1068,9 @@ impl NodeJob {
             grace_period_seconds: Some(0),
             ..DeleteParams::background()
         };
-        let _ = self.api.delete(&self.name, &params).await;
+        // Bounded: should the API not answer, the Job still ends at its
+        // deadline and Kubernetes deletes it (ttlSecondsAfterFinished).
+        let _ = tokio::time::timeout(CALL_TIMEOUT, self.api.delete(&self.name, &params)).await;
     }
 }
 

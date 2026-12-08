@@ -24,14 +24,16 @@ const PROCESS_REFRESH: Duration = Duration::from_millis(500);
 /// back to back.
 const LOOK_FOR: Duration = Duration::from_millis(300);
 
-/// What a capture thread or the socket poller asks the attribution thread.
+/// What a capture thread asks the attribution thread. (Windows without
+/// Npcap has no capture thread, only the socket poller.)
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(all(windows, not(feature = "npcap")), allow(dead_code))]
 pub(crate) enum Request {
-    /// Find the owner of the socket with this local and remote end. (Windows
-    /// without Npcap has no capture thread to ask.)
-    #[cfg_attr(all(windows, not(feature = "npcap")), allow(dead_code))]
+    /// Find the owner of the socket with this local and remote end.
     Local(Proto, Endpoint, Endpoint),
-    /// Read this process now, before it exits.
+    /// Read this process now, before it exits (backends that report the
+    /// process of each packet).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Pid(u32),
 }
 
@@ -53,7 +55,10 @@ pub(crate) fn spawn(
                     break;
                 }
                 let wait = if pending.is_empty() {
-                    next_procs.saturating_duration_since(Instant::now())
+                    // At most 50 ms, so a stop is seen soon.
+                    next_procs
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(50))
                 } else {
                     Duration::from_millis(20)
                 };

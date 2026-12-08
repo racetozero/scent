@@ -521,7 +521,9 @@ pub async fn run(args: RunArgs, agent: bool) -> Result<u8, Failure> {
             killed = true;
             exit = stop_command(&mut child, own_group).await;
         }
-        session.linger(linger(capture_args)).await;
+        if ended != Ended::Interrupted {
+            session.linger(linger(capture_args)).await;
+        }
     }
     stop(&mut session, capture).await;
     shown?;

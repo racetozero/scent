@@ -15,7 +15,7 @@ use scent_core::event;
 use scent_core::parse::Link;
 #[cfg(target_os = "macos")]
 use scent_core::tracker::Hint;
-use scent_core::tracker::{Meta, Tracker};
+use scent_core::tracker::Meta;
 
 use crate::pump::Pump;
 use crate::{Error, Options, Shared};
@@ -132,12 +132,7 @@ pub(crate) fn spawn_pktap(
             ))
         })?)
     };
-    let mut pump = Pump::new(
-        options,
-        addresses,
-        shared,
-        Tracker::new(options.tracker.clone()),
-    );
+    let mut pump = Pump::new(options, addresses, shared);
     let thread = std::thread::Builder::new()
         .name("scent-pktap".into())
         .spawn(move || {
@@ -243,12 +238,7 @@ pub(crate) fn spawn_devices(
         }
         _ => {}
     }
-    let pump = Arc::new(Mutex::new(Pump::new(
-        options,
-        addresses,
-        shared.clone(),
-        Tracker::new(options.tracker.clone()),
-    )));
+    let pump = Arc::new(Mutex::new(Pump::new(options, addresses, shared.clone())));
     let flush = options.flush;
     let mut captures = Vec::new();
     for device in devices {

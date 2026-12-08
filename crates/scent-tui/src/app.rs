@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Position, Rect};
 use scent_core::event::{Direction, Endpoint, Proto, Ts, now};
-use scent_core::report::human_bytes;
+use scent_core::report::{self, human_bytes};
 use scent_core::store::{Class, Destination, Filter, Store, Verdict, is_noise, is_private};
 
 use crate::keys::{self, Action};
@@ -270,8 +270,6 @@ pub struct Counts {
     pub processes: usize,
     pub dns: usize,
     pub log: usize,
-    pub tx: u64,
-    pub rx: u64,
     pub drops: u64,
 }
 
@@ -325,13 +323,13 @@ pub fn ago(ts: Ts, at: Ts) -> String {
 }
 
 pub fn verdict_cell(v: Verdict) -> CellText {
-    match v {
-        Verdict::Blocked => cell("✘ blocked", Tone::Bad),
-        Verdict::Partial => cell("◐ partial", Tone::Warn),
-        Verdict::Allowed => cell("✔ allowed", Tone::Good),
-        Verdict::Unknown => cell("? unknown", Tone::Warn),
-        Verdict::Pending => cell("… pending", Tone::Muted),
-    }
+    let tone = match v {
+        Verdict::Blocked => Tone::Bad,
+        Verdict::Partial | Verdict::Unknown => Tone::Warn,
+        Verdict::Allowed => Tone::Good,
+        Verdict::Pending => Tone::Muted,
+    };
+    cell(report::verdict_mark(v), tone)
 }
 
 pub fn status_tone(status: scent_core::Status) -> Tone {
@@ -342,19 +340,6 @@ pub fn status_tone(status: scent_core::Status) -> Tone {
     } else {
         Tone::Muted
     }
-}
-
-fn list<T: ToString>(items: &[T], max: usize) -> String {
-    let mut text = items
-        .iter()
-        .take(max)
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(" ");
-    if items.len() > max {
-        text.push_str(&format!(" +{}", items.len() - max));
-    }
-    text
 }
 
 fn endpoint(e: &Endpoint) -> String {
@@ -474,11 +459,6 @@ impl App {
             .map(|(i, _)| i)
             .collect();
         counts.flows = visible.len();
-        for &i in &visible {
-            let f = &store.rows()[i].flow;
-            counts.tx += f.tx_bytes;
-            counts.rx += f.rx_bytes;
-        }
         // Rates from every flow, so toggling a filter shows no false spike.
         let (tx0, rx0, t0, _, _) = self.rate;
         let dt = t0.elapsed().as_secs_f64();
@@ -544,7 +524,7 @@ impl App {
                         } else {
                             Tone::Bad
                         };
-                        let mut answers = list(&e.ips, 3);
+                        let mut answers = report::short_list(&e.ips, 3);
                         if answers.is_empty() && !e.cnames.is_empty() {
                             answers = format!("→ {}", e.cnames[0]);
                         }
@@ -988,26 +968,15 @@ impl App {
 
 fn dest_row(d: Destination, attributed: bool, at: Ts) -> Row {
     let who = if d.processes.is_empty() {
-        list(&d.sources, 2)
+        report::short_list(&d.sources, 2)
     } else {
-        list(&d.processes, 2)
+        report::short_list(&d.processes, 2)
     };
-    let status = d
-        .statuses
-        .iter()
-        .map(|(s, n)| {
-            if *n == 1 {
-                s.label().to_owned()
-            } else {
-                format!("{} ×{n}", s.label())
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let status = report::status_detail(&d);
     let (name, port) = match d.direction {
         Direction::Egress => (d.name.clone(), format!("{}/{}", d.port, d.proto)),
         Direction::Ingress => (
-            format!("← inbound from {}", list(&d.peers, 2)),
+            format!("← inbound from {}", report::short_list(&d.peers, 2)),
             format!("{}/{}", d.port, d.proto),
         ),
     };
@@ -1018,7 +987,11 @@ fn dest_row(d: Destination, attributed: bool, at: Ts) -> Row {
     };
     let name_tone = if d.private { Tone::Muted } else { Tone::Plain };
     Row {
-        key: format!("{:?}{}:{}{}", d.direction, d.name, d.port, d.proto),
+        // The same host:port can be both attributed and not.
+        key: format!(
+            "{:?}{}:{}{}{attributed}",
+            d.direction, d.name, d.port, d.proto
+        ),
         cells: vec![
             CellText {
                 key: Some(d.verdict as i64),
@@ -1027,7 +1000,7 @@ fn dest_row(d: Destination, attributed: bool, at: Ts) -> Row {
             cell(name, name_tone),
             num(port, Tone::Accent, i64::from(d.port)),
             cell(status, status_tone(d.status)),
-            cell(list(&d.ips, 2), Tone::Muted),
+            cell(report::short_list(&d.ips, 2), Tone::Muted),
             num(d.attempts.to_string(), Tone::Plain, -i64::from(d.attempts)),
             cell(who, Tone::Info),
             cell(d.via.as_str(), Tone::Muted),

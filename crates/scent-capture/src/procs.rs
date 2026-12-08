@@ -93,7 +93,8 @@ pub fn pod_pids(uid: &str) -> Vec<u32> {
         }
     }
     #[cfg(target_os = "linux")]
-    pids.sort_by_key(|&pid| {
+    // Cached: a process that exits mid-sort must not change its key.
+    pids.sort_by_cached_key(|&pid| {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .ok()
             .and_then(|stat| imp::parse_stat(&stat))

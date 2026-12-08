@@ -397,6 +397,9 @@ struct Tracked {
 /// Turns socket table reads into flows (TCP only).
 pub struct Poller {
     table: Table,
+    /// Its own process reader: a request to the attribution thread could
+    /// arrive after the stop and be lost with the last round's processes.
+    procs: crate::procs::Procs,
     flows: HashMap<(Endpoint, Endpoint), Tracked>,
     next_id: u64,
     round: u64,
@@ -417,6 +420,7 @@ impl Poller {
     pub fn new(table: Table, syn_timeout: Ts) -> Self {
         Self {
             table,
+            procs: crate::procs::Procs::new(),
             flows: HashMap::new(),
             next_id: 1,
             round: 0,
@@ -426,9 +430,8 @@ impl Poller {
     }
 
     /// Read the table once and append the flows that changed.
-    /// Turn one table read into flow events; `new_pids` gets the processes
-    /// seen owning a flow for the first time, to read while they live.
-    pub fn poll(&mut self, now: Ts, out: &mut Vec<Event>, new_pids: &mut Vec<u32>) {
+    /// Turn one table read into flow and process events.
+    pub fn poll(&mut self, now: Ts, out: &mut Vec<Event>) {
         let Some(socks) = self.table.refresh() else {
             // Skip the round: an unreadable table is not every flow closing.
             if !self.unreadable {
@@ -496,7 +499,9 @@ impl Poller {
                 // Read the process while it is alive (a short command may be
                 // gone before the next process refresh); once per flow and
                 // pid, not on every poll.
-                new_pids.push(pid);
+                if let Some(info) = self.procs.get(pid) {
+                    out.push(Event::Proc(info));
+                }
             }
             // A socket that outlives its process (FIN-WAIT) keeps the old pid.
             let pid = pid.or(tracked.flow.pid);
@@ -539,15 +544,10 @@ pub(crate) fn spawn_poller(options: &Options, shared: Arc<Shared>) -> JoinHandle
         .name("scent-sockets".into())
         .spawn(move || {
             let mut out = Vec::new();
-            let mut pids = Vec::new();
             loop {
                 let started = Instant::now();
                 let stopping = shared.stopped();
-                poller.poll(event::now(), &mut out, &mut pids);
-                if !pids.is_empty() {
-                    let requests = pids.drain(..).map(crate::attrib::Request::Pid).collect();
-                    let _ = shared.owners.send(requests);
-                }
+                poller.poll(event::now(), &mut out);
                 if !shared.send(std::mem::take(&mut out)) || stopping {
                     break;
                 }

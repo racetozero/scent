@@ -178,15 +178,8 @@ fn split_authority(authority: &str, default_port: u16) -> Option<(String, u16)> 
     }
 }
 
-async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await {
-        Ok(result) => result,
-        Err(_) => Err(io::ErrorKind::TimedOut.into()),
-    }
-}
-
 async fn connect_via(upstream: &Upstream, host: &str, port: u16) -> io::Result<TcpStream> {
-    let mut stream = connect(&upstream.host, upstream.port).await?;
+    let mut stream = TcpStream::connect((upstream.host.as_str(), upstream.port)).await?;
     let target = if host.contains(':') {
         format!("[{host}]:{port}")
     } else {
@@ -286,8 +279,8 @@ async fn handle(
     let attempt = async {
         match (&upstream, &rewritten) {
             (Some(up), None) => connect_via(up, &host, port).await,
-            (Some(up), Some(_)) => connect(&up.host, up.port).await,
-            (None, _) => connect(&host, port).await,
+            (Some(up), Some(_)) => TcpStream::connect((up.host.as_str(), up.port)).await,
+            (None, _) => TcpStream::connect((host.as_str(), port)).await,
         }
     };
     let result = tokio::time::timeout(CONNECT_TIMEOUT, attempt)

@@ -40,26 +40,44 @@ fn own_args(argv: &[String]) -> &[String] {
         .map_or(args, |end| &args[..end])
 }
 
-/// Agent mode, read before parsing, so even an argument error is an
-/// envelope: `--agent` anywhere, or SCENT_AGENT set to a true value (as
-/// clap reads it).
+/// Agent mode when the arguments do not parse, so even that error is an
+/// envelope: `--agent` anywhere, or SCENT_AGENT set to a true value (clap's
+/// falsey values otherwise).
 fn agent_mode(argv: &[String]) -> bool {
     own_args(argv).iter().any(|a| a == "--agent")
         || std::env::var("SCENT_AGENT").is_ok_and(|v| {
             !matches!(
-                v.trim().to_ascii_lowercase().as_str(),
+                v.to_ascii_lowercase().as_str(),
                 "" | "0" | "n" | "no" | "f" | "false" | "off"
             )
         })
 }
 
-/// The command the arguments name, also when they do not parse.
+/// The command the arguments name when they do not parse (aliases too).
 fn command_of(argv: &[String]) -> &'static str {
+    let cli = Cli::command();
     own_args(argv)
         .iter()
         .filter(|a| !a.starts_with('-'))
-        .find_map(|a| COMMANDS.iter().find(|c| **c == a.as_str()).copied())
+        .find_map(|a| {
+            let name = cli.find_subcommand(a)?.get_name();
+            COMMANDS.iter().find(|c| **c == name).copied()
+        })
         .unwrap_or("watch")
+}
+
+fn command_name(command: &Option<Command>) -> &'static str {
+    match command {
+        None | Some(Command::Watch(_)) => "watch",
+        Some(Command::Run(_)) => "run",
+        Some(Command::K8s(_)) => "k8s",
+        Some(Command::Report(_)) => "report",
+        Some(Command::Doctor(_)) => "doctor",
+        Some(Command::Skill(_)) => "skill",
+        Some(Command::Completions { .. }) => "completions",
+        Some(Command::Update(_)) => "update",
+        Some(Command::Probe(_)) => "probe",
+    }
 }
 
 // main returns its code instead of calling `std::process::exit`: on Windows
@@ -67,11 +85,11 @@ fn command_of(argv: &[String]) -> &'static str {
 // them the PGO profile write of the training build).
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().collect();
-    let agent = agent_mode(&argv);
-    output::set_command(command_of(&argv));
     let cli = match Cli::parse_from_args(&argv) {
         Ok(cli) => cli,
         Err(error) => {
+            let agent = agent_mode(&argv);
+            output::set_command(command_of(&argv));
             // Help and version go to stdout and are not errors.
             if !error.use_stderr() {
                 let _ = error.print();
@@ -91,6 +109,8 @@ fn main() -> ExitCode {
             return ExitCode::from(Code::Invalid.exit());
         }
     };
+    let agent = cli.agent;
+    output::set_command(command_name(&cli.command));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -188,5 +208,6 @@ mod tests {
         assert!(!agent_mode(&argv("scent run -- tool --agent")));
         assert_eq!(command_of(&argv("scent run -- scent k8s")), "run");
         assert_eq!(command_of(&argv("scent -n curl")), "watch");
+        assert_eq!(command_of(&argv("scent --agent kube --bad")), "k8s");
     }
 }

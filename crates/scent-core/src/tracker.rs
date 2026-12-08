@@ -125,6 +125,37 @@ struct Slot {
     ifindex: [u32; 2],
     live: bool,
     dirty: bool,
+    /// Both ends are on this host: the id of the server's view of the flow
+    /// (ingress at the server end), reported beside the client's egress so
+    /// each side is scoped by its own process, as socket tables show it.
+    mirror: Option<u64>,
+}
+
+impl Slot {
+    /// The flow's records: the flow, and the server's view of a flow
+    /// between two local ends.
+    fn emit(&self, out: &mut Vec<Event>) {
+        out.push(Event::Flow(self.flow.clone()));
+        if let Some(id) = self.mirror {
+            let f = &self.flow;
+            out.push(Event::Flow(Flow {
+                id,
+                key: FlowKey {
+                    proto: f.key.proto,
+                    local: f.key.remote,
+                    remote: f.key.local,
+                },
+                direction: Direction::Ingress,
+                tx_packets: f.rx_packets,
+                tx_bytes: f.rx_bytes,
+                rx_packets: f.tx_packets,
+                rx_bytes: f.tx_bytes,
+                pid: None,
+                comm: None,
+                ..f.clone()
+            }));
+        }
+    }
 }
 
 struct Pending {
@@ -428,6 +459,12 @@ impl Tracker {
         if flow.pid.is_none() {
             self.new_locals.push((proto, local, remote));
         }
+        let here = |ip: &IpAddr| ip.is_loopback() || self.local.contains(ip);
+        let mirror = (direction == Direction::Egress && here(&remote.ip)).then(|| {
+            self.new_locals.push((proto, remote, local));
+            self.next_id += 1;
+            self.next_id - 1
+        });
         let timeout = self.cfg.answer_timeout(proto);
         let mut slot = Slot {
             flow,
@@ -440,6 +477,7 @@ impl Tracker {
             },
             live: true,
             dirty: false,
+            mirror,
         };
         let index = match self.free.pop() {
             Some(index) => {
@@ -509,7 +547,7 @@ impl Tracker {
         if s.dirty {
             // Send the last record now: the slot may hold another flow by
             // the next flush (formal/spock/flow_table.spock, `drop_on_retire`).
-            self.events.push(Event::Flow(s.flow.clone()));
+            s.emit(&mut self.events);
         }
         s.live = false;
         s.inspect = None;
@@ -731,7 +769,7 @@ impl Tracker {
             let s = &mut self.slots[slot as usize];
             s.dirty = false;
             if s.live {
-                out.push(Event::Flow(s.flow.clone()));
+                s.emit(out);
             }
         }
         self.sweep(now);
@@ -1417,7 +1455,7 @@ mod tests {
     /// Linux keeps only the received copy of a loopback packet, so every
     /// packet says "incoming"; the client is the side that started the flow.
     #[test]
-    fn a_connection_between_two_local_ends_is_the_clients_egress() {
+    fn a_connection_between_two_local_ends_is_egress_and_ingress() {
         let lo = [127, 0, 0, 1];
         let mut t = Tracker::new(Config::default());
         t.set_local([IpAddr::V4(Ipv4Addr::from(lo))]);
@@ -1448,21 +1486,27 @@ mod tests {
         let ports: Vec<_> = locals.iter().map(|l| (l.1.port, l.2.port)).collect();
         assert_eq!(
             ports,
-            [(40400, 8080), (40500, 53)],
-            "owners are asked for the clients"
+            [(40400, 8080), (8080, 40400), (40500, 53), (53, 40500)],
+            "owners are asked for both ends"
         );
         let f = flows(&mut t, 4);
-        let tcp = f.iter().find(|f| f.key.proto == Proto::Tcp).unwrap();
+        let view = |proto, direction| {
+            f.iter()
+                .find(|f| f.key.proto == proto && f.direction == direction)
+                .unwrap()
+        };
+        let client = view(Proto::Tcp, Direction::Egress);
         assert_eq!(
-            (tcp.direction, tcp.key.local.port, tcp.status),
-            (Direction::Egress, 40400, Status::Open)
+            (client.key.local.port, client.status),
+            (40400, Status::Open)
         );
-        assert_eq!((tcp.tx_packets, tcp.rx_packets), (2, 1));
-        let udp = f.iter().find(|f| f.key.proto == Proto::Udp).unwrap();
-        assert_eq!(
-            (udp.direction, udp.key.remote.port),
-            (Direction::Egress, 53)
-        );
+        assert_eq!((client.tx_packets, client.rx_packets), (2, 1));
+        // The server's view: its own end local, the counts turned around.
+        let server = view(Proto::Tcp, Direction::Ingress);
+        assert_eq!((server.key.local.port, server.status), (8080, Status::Open));
+        assert_eq!((server.tx_packets, server.rx_packets), (1, 2));
+        assert_ne!(client.id, server.id);
+        assert_eq!(view(Proto::Udp, Direction::Egress).key.remote.port, 53);
     }
 
     #[test]

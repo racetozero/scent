@@ -33,13 +33,8 @@ pub(crate) struct Pump {
 }
 
 impl Pump {
-    pub fn new(
-        options: &Options,
-        addresses: &[IpAddr],
-        shared: Arc<Shared>,
-        tracker: Tracker,
-    ) -> Self {
-        let mut tracker = tracker;
+    pub fn new(options: &Options, addresses: &[IpAddr], shared: Arc<Shared>) -> Self {
+        let mut tracker = Tracker::new(options.tracker.clone());
         tracker.set_local(addresses.iter().copied());
         Self {
             tracker,

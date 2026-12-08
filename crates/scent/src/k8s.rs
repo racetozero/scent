@@ -144,6 +144,8 @@ impl Manager {
                                 if retry && starts < STARTS {
                                     *state = PodState::Retry(id, starts);
                                     self.send(id, vec![Event::Warning { message: format!("{}; scent tries again", failure.message) }]).await;
+                                    // The reason the deadline gives, should no try succeed.
+                                    last_failure = Some(failure);
                                 } else {
                                     *state = PodState::Done;
                                     let mut message = failure.message.clone();
@@ -189,7 +191,12 @@ impl Manager {
                     };
                     if found.is_empty() && !warned_empty {
                         warned_empty = true;
-                        self.send(scent_core::store::SESSION, vec![Event::Warning { message: format!("{} has no pods yet; scent waits for them", self.resolved.label) }]).await;
+                        let message = if self.single {
+                            format!("{} was deleted; nothing is left to capture", self.resolved.label)
+                        } else {
+                            format!("{} has no pods yet; scent waits for them", self.resolved.label)
+                        };
+                        self.send(scent_core::store::SESSION, vec![Event::Warning { message }]).await;
                     }
                     if self.single
                         && let Some(pod) = found.first()
@@ -434,14 +441,16 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<u8, Failure> {
             tokio::pin!(interrupt);
             loop {
                 tokio::select! {
-                    result = &mut first_rx => break result,
+                    result = &mut first_rx => break Some(result),
                     Some(batch) = session.rx.recv() => session.apply(batch),
-                    _ = &mut interrupt => break Ok(Err(Failure::new(Code::Invalid, "interrupted before a probe started"))),
+                    // Stopped while waiting: report what there is, like watch.
+                    _ = &mut interrupt => break None,
                 }
             }
         };
         match first {
-            Ok(Ok(())) => {
+            None => ended = Ended::Interrupted,
+            Some(Ok(Ok(()))) => {
                 ended = session
                     .collect(duration, std::future::pending::<()>(), progress)
                     .await;
@@ -452,9 +461,9 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<u8, Failure> {
                         .await;
                 }
             }
-            Ok(Err(failure)) => fatal = Some(failure),
+            Some(Ok(Err(failure))) => fatal = Some(failure),
             // The manager ended without an answer: scent is stopping.
-            Err(_) => {}
+            Some(Err(_)) => {}
         }
     }
     let _ = stop_tx.send(true);

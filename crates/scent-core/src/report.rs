@@ -335,7 +335,7 @@ fn csv(report: &Report) -> String {
     out
 }
 
-fn verdict_mark(v: Verdict) -> &'static str {
+pub fn verdict_mark(v: Verdict) -> &'static str {
     match v {
         Verdict::Allowed => "✔ allowed",
         Verdict::Blocked => "✘ blocked",
@@ -345,7 +345,8 @@ fn verdict_mark(v: Verdict) -> &'static str {
     }
 }
 
-fn status_detail(d: &Destination) -> String {
+/// "refused ×3, open": each outcome of a destination with its count.
+pub fn status_detail(d: &Destination) -> String {
     d.statuses
         .iter()
         .map(|(s, n)| {
@@ -359,7 +360,8 @@ fn status_detail(d: &Destination) -> String {
         .join(", ")
 }
 
-fn short_list<T: ToString>(items: &[T], max: usize) -> String {
+/// The first `max` items, then "+N" for the rest.
+pub fn short_list<T: ToString>(items: &[T], max: usize) -> String {
     let mut text = items
         .iter()
         .take(max)

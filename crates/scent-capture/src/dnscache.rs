@@ -56,29 +56,42 @@ pub(crate) fn spawn(shared: Arc<Shared>) -> JoinHandle<()> {
                         "Get-DnsClientCache | Select-Object Entry,Data,Type | ConvertTo-Json -Compress",
                     ])
                     .output();
-                if let Ok(output) = output {
-                    let now = event::now();
-                    let events: Vec<Event> = parse(&String::from_utf8_lossy(&output.stdout))
-                        .into_iter()
-                        .filter(|pair| seen.insert(pair.clone()))
-                        .map(|(name, ip)| {
-                            Event::Dns(DnsRecord {
-                                ts: now,
-                                name,
-                                qtype: if ip.is_ipv4() { 1 } else { 28 },
-                                answered: true,
-                                rcode: 0,
-                                ips: vec![ip],
-                                cnames: Vec::new(),
-                                ttl: 0,
-                                client: unknown,
-                                server: unknown,
-                            })
-                        })
-                        .collect();
-                    if !shared.send(events) {
+                let output = match output {
+                    Ok(output) if output.status.success() => output,
+                    // PowerShell missing or blocked by policy: say so once
+                    // and stop, instead of trying every few seconds.
+                    failed => {
+                        let reason = match failed {
+                            Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                            Err(error) => error.to_string(),
+                        };
+                        shared.send(vec![Event::Warning {
+                            message: format!("cannot read the DNS client cache with PowerShell ({reason}); destinations have no host names"),
+                        }]);
                         break;
                     }
+                };
+                let now = event::now();
+                let events: Vec<Event> = parse(&String::from_utf8_lossy(&output.stdout))
+                    .into_iter()
+                    .filter(|pair| seen.insert(pair.clone()))
+                    .map(|(name, ip)| {
+                        Event::Dns(DnsRecord {
+                            ts: now,
+                            name,
+                            qtype: if ip.is_ipv4() { 1 } else { 28 },
+                            answered: true,
+                            rcode: 0,
+                            ips: vec![ip],
+                            cnames: Vec::new(),
+                            ttl: 0,
+                            client: unknown,
+                            server: unknown,
+                        })
+                    })
+                    .collect();
+                if !shared.send(events) {
+                    break;
                 }
                 let mut slept = Duration::ZERO;
                 while slept < EVERY && !shared.stopped() {

@@ -305,25 +305,26 @@ mod tests {
         assert_eq!(hp.to_vec(), hex("9f50449e04a0e810283a1e9933adedd2"));
     }
 
-    /// RFC 9001 appendix A.2: the protected client Initial. Its ClientHello
-    /// names example.com.
+    /// The protected client Initials of RFC 9001 appendix A.2 (QUIC v1) and
+    /// RFC 9369 appendix A.2 (QUIC v2), byte for byte: header protection,
+    /// nonce and decryption are checked against the RFCs, not against
+    /// scent's own encoder. Both ClientHellos name example.com.
     #[test]
-    fn reads_the_server_name_of_the_rfc_9001_client_initial() {
-        let mut payload = hex(concat!(
-            "060040f1010000ed0303ebf8fa56f12939b9584a3896472ec40bb863cfd3e868",
-            "04fe3a47f06a2b69484c00000413011302010000c000000010000e00000b6578",
-            "616d706c652e636f6dff01000100000a00080006001d00170018001000070005",
-            "04616c706e000500050100000000003300260024001d00209370b2c9caa47fba",
-            "baf4559fedba753de171fa71f50f1ce15d43e994ec74d748002b000302030400",
-            "0d0010000e0403050306030203080408050806002d00020101001c0002400100",
-            "3900320408ffffffffffffffff05048000ffff07048000ffff08011001048000",
-            "75300901100f088394c8f03e51570806048000ffff",
-        ));
-        payload.resize(1162, 0);
-        let datagram = protect_v1(&hex("8394c8f03e515708"), 2, &payload);
-        let hello = hello_from(&datagram).unwrap();
-        assert_eq!(hello.sni.as_deref(), Some("example.com"));
-        assert_eq!(hello.alpn.as_deref(), Some("alpn"));
+    fn reads_the_server_name_of_the_rfc_client_initials() {
+        for (rfc, packet) in [
+            (
+                "9001",
+                include_str!("../testdata/rfc9001-client-initial.hex"),
+            ),
+            (
+                "9369",
+                include_str!("../testdata/rfc9369-client-initial.hex"),
+            ),
+        ] {
+            let hello = hello_from(&hex(packet)).unwrap_or_else(|| panic!("RFC {rfc}"));
+            assert_eq!(hello.sni.as_deref(), Some("example.com"), "RFC {rfc}");
+            assert_eq!(hello.alpn.as_deref(), Some("alpn"), "RFC {rfc}");
+        }
     }
 
     #[test]

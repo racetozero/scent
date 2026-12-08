@@ -231,7 +231,13 @@ mod tests {
                 Status::NoReply,
                 Some("api.github.com"),
             ),
-            (2, "93.184.216.34", 443, Status::Open, Some("example.com")),
+            (
+                2,
+                "93.184.216.34",
+                443,
+                Status::Open,
+                Some("allowed.example.com"),
+            ),
             (3, "203.0.113.9", 8443, Status::Refused, None),
         ] {
             let mut f = Flow::new(
@@ -288,8 +294,9 @@ mod tests {
             .unwrap();
         let example = screen
             .lines()
-            .position(|l| l.contains("example.com"))
+            .position(|l| l.contains("allowed.example.com"))
             .unwrap();
+        // By name the allowed host would come first.
         assert!(github < example, "blocked rows come first\n{screen}");
         assert!(screen.contains("curl"), "{screen}");
         assert!(
@@ -354,10 +361,16 @@ mod tests {
             assert!(app.mouse(event), "{hit:?} did nothing");
             render(app, &store, 160, 30);
         };
+        let names = |app: &App| -> Vec<String> {
+            app.rows.iter().map(|r| r.cells[1].text.clone()).collect()
+        };
         click(&mut app, Hit::Column(1));
-        assert_eq!(app.sort[0], Some(1));
+        let by_name = ["203.0.113.9", "allowed.example.com", "api.github.com"];
+        assert_eq!(names(&app), by_name, "a column click sorts by it");
         click(&mut app, Hit::Column(1));
-        assert!(app.reverse[0], "a second click reverses");
+        let mut reversed = by_name;
+        reversed.reverse();
+        assert_eq!(names(&app), reversed, "a second click reverses");
         click(&mut app, Hit::Row(2));
         assert_eq!(app.selected[0], 2);
         let details = app.details;
@@ -408,14 +421,14 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         let screen = render(&mut app, &store, 160, 30);
         assert!(
-            screen.contains("example.com") && !screen.contains("api.github.com"),
+            screen.contains("allowed.example.com") && !screen.contains("api.github.com"),
             "{screen}"
         );
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Char('b'));
         let screen = render(&mut app, &store, 160, 30);
-        assert!(!screen.contains("example.com"), "{screen}");
+        assert!(!screen.contains("allowed.example.com"), "{screen}");
         press(&mut app, KeyCode::Char('?'));
         let screen = render(&mut app, &store, 160, 30);
         assert!(screen.contains("Keys"), "{screen}");

@@ -219,7 +219,10 @@ image still downloads, a 5-minute start deadline ends the Job.
 
 For air-gapped clusters, mirror the probe image and pass
 `--image registry.corp/scent:0.0.1` (or set `SCENT_IMAGE`). Run
-`scent doctor --k8s -n NAMESPACE` to check every permission first.
+`scent doctor --k8s -n NAMESPACE` to check the pod and probe permissions
+first. A workload target also needs `get` on its kind (deployments,
+statefulsets, daemonsets, replicasets, jobs, cronjobs or services), and a
+CronJob `list` on jobs.
 
 Remember that the firewall sees the node, NAT gateway, or egress gateway
 address, not the pod address.

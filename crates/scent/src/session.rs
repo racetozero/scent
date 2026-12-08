@@ -107,7 +107,7 @@ impl Session {
                 })?;
                 let mut writer = BufWriter::new(file);
                 let header = Header {
-                    scent: "recording".into(),
+                    scent: env!("CARGO_PKG_VERSION").into(),
                     version: event::WIRE_VERSION,
                     started,
                     target: target.clone(),
@@ -274,9 +274,16 @@ impl Session {
             if !waiting {
                 return;
             }
-            match tokio::time::timeout_at(until, self.rx.recv()).await {
+            if tokio::time::Instant::now() >= until {
+                return;
+            }
+            // Short steps: the proxy sends its record before it counts the
+            // attempt as done, so no further batch may come to wake this.
+            let step = (tokio::time::Instant::now() + Duration::from_millis(50)).min(until);
+            match tokio::time::timeout_at(step, self.rx.recv()).await {
                 Ok(Some(batch)) => self.apply(batch),
-                _ => return,
+                Ok(None) => return,
+                Err(_) => {}
             }
         }
     }
@@ -285,8 +292,12 @@ impl Session {
         while let Ok(batch) = self.rx.try_recv() {
             self.apply(batch);
         }
-        if let Some((_, writer)) = &mut self.recorder {
-            let _ = writer.flush();
+        if let Some((path, writer)) = &mut self.recorder
+            && let Err(error) = writer.flush()
+        {
+            let message = format!("the recording {} is cut short: {error}", path.display());
+            self.recorder = None;
+            self.store.warn(message);
         }
     }
 
@@ -410,6 +421,27 @@ mod tests {
         let grouped = store.destinations(&Filter::default());
         assert_eq!(grouped.attributed[0].name, "one.one.one.one");
         assert!(Session::load(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_recording_in_another_event_format_names_the_scent_that_wrote_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rec.ndjson");
+        let header = serde_json::json!({
+            "scent": "9.9.9",
+            "version": event::WIRE_VERSION + 1,
+            "started": 0,
+            "target": "x",
+        });
+        std::fs::write(&path, format!("{header}\n")).unwrap();
+        let Err(failure) = Session::load(&path) else {
+            panic!("a newer format loaded")
+        };
+        assert!(
+            failure.message.contains("scent 9.9.9"),
+            "{}",
+            failure.message
+        );
     }
 
     #[tokio::test]

@@ -11,6 +11,7 @@ check: test
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+    cargo clippy -p scent-capture --features npcap --target x86_64-pc-windows-gnu -- -D warnings
     just linux "cargo clippy --workspace --all-targets -- -D warnings"
 
 # Run a command in a Linux (musl) build container: just linux "cargo build -p scent"
@@ -30,7 +31,7 @@ k8s-test:
 verify:
     spock test formal/spock
     sh formal/lean/audit.sh
-    SCENT_REQUIRE_FORMAL=1 cargo nextest run -p scent-core -E 'binary(lean_model) | test(tracker_runs_conform)'
+    SCENT_REQUIRE_FORMAL=1 cargo nextest run -p scent-core
 
 # Measure the per-packet cost of the flow tracker.
 bench:
