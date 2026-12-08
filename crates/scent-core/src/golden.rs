@@ -455,7 +455,10 @@ fn check(name: &str, actual: &str) {
     let version = env!("CARGO_PKG_VERSION");
     let actual = actual
         .replace(&format!("scent {version} "), "scent VERSION ")
-        .replace(&format!("\"version\": \"{version}\""), "\"version\": \"VERSION\"");
+        .replace(
+            &format!("\"version\": \"{version}\""),
+            "\"version\": \"VERSION\"",
+        );
     if std::env::var_os("SCENT_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &actual).unwrap();
@@ -602,4 +605,76 @@ fn the_golden_session_is_deterministic() {
     for _ in 0..20 {
         assert_eq!(render(), first);
     }
+}
+
+/// Seed corpora for the fuzz targets (fuzz/README.md), from the golden
+/// trace: `SCENT_FUZZ_SEEDS=fuzz/corpus cargo test -p scent-core golden`.
+#[test]
+fn write_fuzz_seeds() {
+    let Some(dir) = std::env::var_os("SCENT_FUZZ_SEEDS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let write = |target: &str, name: String, bytes: &[u8]| {
+        let path = dir.join(target);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join(name), bytes).unwrap();
+    };
+    let trace = trace();
+    // The tracker target: a start byte, then (step, flags, hint, len) records.
+    let mut whole = vec![1u8];
+    let mut last = T0;
+    for (i, step) in trace.steps.iter().enumerate() {
+        let link = [Link::Raw, Link::Ethernet]
+            .iter()
+            .position(|l| *l == step.link)
+            .unwrap() as u8;
+        let dt = ((step.at - last) / 1000).min(255) as u8;
+        last = step.at;
+        let hint = match step.hint {
+            Hint::Unknown => 0,
+            Hint::Outgoing => 1,
+            Hint::Incoming => 2,
+        } | ((step.ifindex.min(3) as u8) << 6);
+        let flags = (link << 4) | 10 | if i % 8 == 0 { 0x20 } else { 0 };
+        let mut record = vec![dt, flags, hint];
+        record.extend_from_slice(&(step.bytes.len() as u16).to_be_bytes());
+        record.extend_from_slice(&step.bytes);
+        let mut single = vec![1u8];
+        single.extend_from_slice(&record);
+        write("tracker", format!("step-{i}"), &single);
+        whole.extend_from_slice(&record);
+        // Payloads for the name parsers: the transport payload of each packet.
+        if step.link == Link::Raw
+            && let Some(packet) = crate::parse::parse(Link::Raw, &step.bytes)
+        {
+            let payload = match packet.transport {
+                crate::parse::Transport::Tcp { payload, .. }
+                | crate::parse::Transport::Udp { payload, .. } => payload,
+                crate::parse::Transport::Unreachable { .. } => &[],
+            };
+            if !payload.is_empty() {
+                write("names", format!("payload-{i}"), payload);
+            }
+        }
+    }
+    write("tracker", "whole".into(), &whole);
+    write(
+        "names",
+        "hello".into(),
+        &tls::build::handshake("seed.example.com", "h2", 64),
+    );
+    // QUIC frames: a dcid length and id, then a CRYPTO frame with a hello.
+    let hs = tls::build::handshake("quic.example.net", "h3", 200);
+    let mut frames = vec![8u8, 1, 2, 3, 4, 5, 6, 7, 8, 0x06, 0x00];
+    frames.extend_from_slice(&(0x4000 | hs.len() as u16).to_be_bytes());
+    frames.extend_from_slice(&hs);
+    write("quic_frames", "hello".into(), &frames);
+    // The probe wire: the golden events as JSON lines.
+    let (events, _) = run(&trace);
+    let lines: String = events
+        .iter()
+        .map(|e| serde_json::to_string(e).unwrap() + "\n")
+        .collect();
+    write("wire", "golden".into(), lines.as_bytes());
 }

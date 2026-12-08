@@ -165,7 +165,31 @@ struct Pending {
     qtype: u16,
 }
 
+impl Pending {
+    const EMPTY: Pending = Pending {
+        ts: 0,
+        name: String::new(),
+        qtype: 0,
+    };
+}
+
 type DnsKey = (Endpoint, Endpoint, u16);
+
+/// The record of a question that got no answer in time.
+fn timed_out((client, server, _): DnsKey, pending: Pending) -> Event {
+    Event::Dns(DnsRecord {
+        ts: pending.ts,
+        name: pending.name,
+        qtype: pending.qtype,
+        answered: false,
+        rcode: 0,
+        ips: Vec::new(),
+        cnames: Vec::new(),
+        ttl: 0,
+        client,
+        server,
+    })
+}
 
 pub struct Tracker {
     cfg: Config,
@@ -592,14 +616,22 @@ impl Tracker {
             return;
         };
         // A new SYN with another sequence number on a finished flow: the port
-        // was reused, so start a new flow.
+        // was reused, so start a new flow. "Finished" is judged at this
+        // packet's time, not from the status of the last flush, so the
+        // answer does not depend on when the capture flushed.
         if syn_only {
-            let s = &self.slots[slot as usize];
+            let s = &mut self.slots[slot as usize];
             let from_client = from_local == (s.flow.direction == Direction::Egress);
+            let status = s.status(meta.ts, &self.cfg);
             let finished = (!s.tcp.client_syn || s.tcp.client_isn != seq)
                 && from_client
-                && !matches!(s.flow.status, Status::Connecting | Status::Open);
+                && !matches!(status, Status::Connecting | Status::Open);
             if finished {
+                // Its last record carries the outcome it ended with.
+                if s.flow.status != status {
+                    s.flow.status = status;
+                    self.mark(slot);
+                }
                 self.retire(slot);
                 match self.find(meta, Proto::Tcp, src, dst, (true, false)) {
                     Some(found) => (slot, from_local) = found,
@@ -703,10 +735,24 @@ impl Tracker {
     }
 
     fn on_dns(&mut self, ts: Ts, src: Endpoint, dst: Endpoint, message: dns::Message) {
+        let key = if message.response {
+            (dst, src, message.id)
+        } else {
+            (src, dst, message.id)
+        };
+        // A question past its timeout timed out, whether or not a flush has
+        // reported it yet: the outcome must not depend on the flush cadence.
+        let asked = match self.dns_pending.remove(&key) {
+            Some(pending) if pending.ts.saturating_add(DNS_TIMEOUT) <= ts => {
+                self.events.push(timed_out(key, pending));
+                None
+            }
+            asked => asked,
+        };
         if !message.response {
             if self.dns_pending.len() < 65_536 {
                 self.dns_pending.insert(
-                    (src, dst, message.id),
+                    key,
                     Pending {
                         ts,
                         name: message.name,
@@ -716,7 +762,6 @@ impl Tracker {
             }
             return;
         }
-        let asked = self.dns_pending.remove(&(dst, src, message.id));
         // Search-path expansions (name.default.svc.cluster.local) fail by the
         // dozen; an unanswered or NXDOMAIN name never reaches an allowlist, but
         // the record still shows in the DNS view.
@@ -757,33 +802,14 @@ impl Tracker {
                 if pending.ts.saturating_add(DNS_TIMEOUT) > now {
                     return true;
                 }
-                expired.push((
-                    pending.ts,
-                    key,
-                    std::mem::take(&mut pending.name),
-                    pending.qtype,
-                ));
+                expired.push((key, std::mem::replace(pending, Pending::EMPTY)));
                 false
             });
             // The map iterates in hash-seed order; the records go out in the
             // order the questions were asked, so every run reports the same.
-            expired.sort_unstable_by_key(|&(ts, key, ..)| (ts, key));
-            self.events.extend(expired.into_iter().map(
-                |(ts, (client, server, _), name, qtype)| {
-                    Event::Dns(DnsRecord {
-                        ts,
-                        name,
-                        qtype,
-                        answered: false,
-                        rcode: 0,
-                        ips: Vec::new(),
-                        cnames: Vec::new(),
-                        ttl: 0,
-                        client,
-                        server,
-                    })
-                },
-            ));
+            expired.sort_unstable_by_key(|(key, pending)| (pending.ts, *key));
+            self.events
+                .extend(expired.into_iter().map(|(key, p)| timed_out(key, p)));
         }
         // DNS records first, so the store knows a name before the flows to it.
         out.reserve(self.dirty.len() + self.events.len() + 1);
@@ -1545,6 +1571,77 @@ mod tests {
         let f = flows(&mut t, 1);
         assert_eq!((f[0].tx_packets, f[0].retries), (1, 0));
         assert_eq!(t.stats().packets, 1, "the copy is not a packet of its own");
+    }
+
+    /// A late DNS answer: the question timed out at 5 s whether or not a
+    /// flush ran in between (found by the flush-cadence property).
+    #[test]
+    fn a_dns_answer_after_the_timeout_counts_as_a_timeout_at_any_flush_cadence() {
+        let resolver = [10, 0, 0, 53];
+        let query = udp_v4(
+            ME,
+            33000,
+            resolver,
+            53,
+            &dns::build::query(9, "slow.example", 1),
+        );
+        let answer = udp_v4(
+            resolver,
+            53,
+            ME,
+            33000,
+            &dns::build::response(9, "slow.example", None, &[[1, 2, 3, 4]], 0),
+        );
+        let records = |flush_at: Option<Ts>| {
+            let mut t = tracker();
+            let mut out = Vec::new();
+            feed(&mut t, 0, &query);
+            if let Some(at) = flush_at {
+                t.flush(at, &mut out);
+            }
+            feed(&mut t, 6 * SECOND, &answer);
+            t.flush(7 * SECOND, &mut out);
+            out.into_iter()
+                .filter_map(|e| match e {
+                    Event::Dns(d) => Some((d.ts, d.answered)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = [(0, false), (6 * SECOND, true)];
+        assert_eq!(records(Some(5 * SECOND + 1)), expected);
+        assert_eq!(
+            records(None),
+            expected,
+            "no flush between question and answer"
+        );
+    }
+
+    /// A new connection on the ports of an unanswered SYN, after its timeout
+    /// and before any flush: a new flow, and the old one ends as no reply
+    /// (found by the flush-cadence property).
+    #[test]
+    fn a_new_syn_after_the_timeout_starts_a_new_flow_without_a_flush() {
+        let mut t = tracker();
+        feed(&mut t, 0, &tcp_v4(ME, 40800, WEB, 443, 100, SYN, b""));
+        feed(
+            &mut t,
+            400_000,
+            &tcp_v4(ME, 40800, WEB, 443, 101, FIN | ACK, b""),
+        );
+        feed(
+            &mut t,
+            3 * SECOND,
+            &tcp_v4(ME, 40800, WEB, 443, 9000, SYN, b""),
+        );
+        let mut f = flows(&mut t, 3 * SECOND + 1);
+        f.sort_by_key(|f| f.id);
+        let got: Vec<(u64, Status)> = f.iter().map(|f| (f.tx_packets, f.status)).collect();
+        assert_eq!(
+            got,
+            [(2, Status::NoReply), (1, Status::Connecting)],
+            "{f:?}"
+        );
     }
 
     #[test]

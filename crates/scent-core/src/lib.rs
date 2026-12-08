@@ -16,6 +16,8 @@ pub mod event;
 mod golden;
 pub mod http;
 pub mod parse;
+#[cfg(test)]
+mod proptests;
 pub mod quic;
 pub mod report;
 pub mod store;

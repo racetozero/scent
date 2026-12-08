@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 63e275b2d1dd63bc18084053cbd5114a2a4d9e600bc9be76d7316eb43d462799 # shrinks to scripts = [Script { udp: false, start_ms: 281, acts: [(427, Syn { fresh: false }), (1057, Lookup { answered: true, delay_ms: 5235 })] }]
+cc 794563959832e9d59796014434304042924f2d4fc168ee8796f15d3135fccde0 # shrinks to scripts = [Script { udp: false, start_ms: 0, acts: [(0, Syn { fresh: false }), (406, ClientFin), (2594, Syn { fresh: true })] }]

@@ -22,7 +22,12 @@ serde_json.workspace = true
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false }
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 [[bench]]
 name = "ingest"
+harness = false
+
+[[bench]]
+name = "pipeline"
 harness = false
