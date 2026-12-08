@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.0.3
+
+- Faster: on Linux, packets are read 64 per system call, and the kernel drops what scent would drop anyway (the outgoing copy of each loopback packet, and interfaces outside `--interface` or the node-mode list). Under a loopback flood scent keeps 2.6 to 3.7 times as many packets; loss fell from 76-80% to 2-6%.
+- Fixed: DNS lookups that timed out together appeared in a different order in each report.
+- Fixed: `example.com..` was a destination apart from `example.com`.
+- Fixed: a DNS answer after the 5 s timeout, a new SYN on the ports of an unanswered attempt, and that attempt's last status all depended on when the capture last flushed. A late DNS answer is now always a timeout and then a separate answer.
+- Fixed: a probe timestamp near the end of time overflowed in the store.
+- Fixed: `%+1` in an `--upstream` proxy password decoded to a wrong byte.
+- Tests: a golden session compares every report format byte for byte; property tests check that a flow's outcome depends neither on other flows nor on the flush cadence; fuzz targets cover every untrusted parser and the whole pipeline (`fuzz/`); past fixes are mapped to regression tests (`docs/fix-regressions.md`). Results and measured floors: `crates/scent-core/benches/RESULTS.md`.
+
 ## 0.0.2
 
 - Fixed: on Linux, a connection between two local ends (127.0.0.1 to a local server, or a lookup to systemd-resolved at 127.0.0.53) showed only as the server's ingress, so the client's egress and failed lookups to a local resolver were missing. Both sides are now reported, each with its own process. IPv6 is covered by tests end to end.

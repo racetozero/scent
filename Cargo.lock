@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "scent"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "scent-capture"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "if-addrs",
  "memchr",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "scent-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "criterion",
  "dhat",
@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "scent-k8s"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "k8s-openapi",
  "kube",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "scent-tui"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "crossterm",
  "futures-util",

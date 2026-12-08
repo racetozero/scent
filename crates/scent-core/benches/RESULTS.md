@@ -1,6 +1,6 @@
 # Performance and correctness results
 
-Before: 0.0.2 (`3d7990f`). After: branch `delusional/correct-and-fast`.
+Before: 0.0.2 (`3d7990f`). After: 0.0.3.
 Machine: Apple M4, 10 cores, macOS, with desktop apps running (load 4 to 6).
 Linux numbers come from Docker Desktop's VM (4 vCPUs, aarch64): compare them
 only with each other.
