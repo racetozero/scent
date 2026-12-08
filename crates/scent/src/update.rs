@@ -119,17 +119,17 @@ fn staging() -> Result<PathBuf, Failure> {
 }
 
 /// Run the release's own installer for `version` into `into`.
-fn install(version: &str, into: &Path, agent: bool) -> Result<PathBuf, Failure> {
-    let (script, file) = if cfg!(windows) {
-        ("install.ps1", "install.ps1")
+fn install(version: &str, into: &Path) -> Result<PathBuf, Failure> {
+    let script = if cfg!(windows) {
+        "install.ps1"
     } else {
-        ("install.sh", "install.sh")
+        "install.sh"
     };
     let url = format!(
         "https://raw.githubusercontent.com/{}/v{version}/{script}",
         repository()
     );
-    let path = into.join(file);
+    let path = into.join(script);
     std::fs::write(&path, curl(&url)?).map_err(|e| {
         Failure::new(
             Code::Internal,
@@ -153,16 +153,11 @@ fn install(version: &str, into: &Path, agent: bool) -> Result<PathBuf, Failure> 
         .env("SCENT_REPOSITORY", repository())
         .current_dir(into)
         .stdin(Stdio::null());
-    // An agent reads one JSON line on stdout: keep the installer's text off it.
-    let output = if agent {
-        command.output()
-    } else {
-        command
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .output()
-    }
-    .map_err(|e| Failure::new(Code::Internal, format!("cannot run the installer: {e}")))?;
+    // Its messages are about the staging folder (installed there, add it to
+    // PATH), not about this binary; only a failure's stderr is shown.
+    let output = command
+        .output()
+        .map_err(|e| Failure::new(Code::Internal, format!("cannot run the installer: {e}")))?;
     if !output.status.success() {
         return Err(Failure::new(
             Code::Internal,
@@ -174,12 +169,13 @@ fn install(version: &str, into: &Path, agent: bool) -> Result<PathBuf, Failure> 
         .fix("Run the installer by hand from the release page, or try again later."));
     }
     let staged = bin.join(if cfg!(windows) { "scent.exe" } else { "scent" });
-    staged.is_file().then_some(staged.clone()).ok_or_else(|| {
-        Failure::new(
-            Code::Internal,
-            format!("the installer left no binary at {}", staged.display()),
-        )
-    })
+    if staged.is_file() {
+        return Ok(staged);
+    }
+    Err(Failure::new(
+        Code::Internal,
+        format!("the installer left no binary at {}", staged.display()),
+    ))
 }
 
 pub async fn run(args: UpdateArgs, agent: bool) -> Result<i32, Failure> {
@@ -255,7 +251,7 @@ fn update(args: UpdateArgs, agent: bool) -> Result<i32, Failure> {
             eprintln!("Updating scent from {CURRENT} to {target}…");
         }
         let dir = staging()?;
-        let result = install(&target, &dir, agent).and_then(|staged| {
+        let result = install(&target, &dir).and_then(|staged| {
             self_replace::self_replace(&staged).map_err(|e| {
                 Failure::new(
                     Code::Internal,

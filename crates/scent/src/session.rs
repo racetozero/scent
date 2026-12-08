@@ -3,6 +3,8 @@
 
 use std::io::{BufRead, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use scent_core::event::{self, Event, SECOND, Status};
@@ -46,6 +48,8 @@ pub struct Session {
     pub rx: mpsc::Receiver<Batch>,
     tx: mpsc::Sender<Batch>,
     recorder: Option<(PathBuf, BufWriter<std::fs::File>)>,
+    /// Attempts through `scent run --proxy` that wait for their outcome.
+    pub proxy_in_flight: Option<Arc<AtomicUsize>>,
 }
 
 /// Why a capture ended.
@@ -116,6 +120,7 @@ impl Session {
             rx,
             tx,
             recorder,
+            proxy_in_flight: None,
         })
     }
 
@@ -243,15 +248,28 @@ impl Session {
     }
 
     /// Keep applying batches while attempts still wait for an answer, so they
-    /// end as "no reply" instead of "connecting". At most `max`.
+    /// end as "no reply" instead of "connecting". At most `max`, or the
+    /// proxy's connect timeout while proxy attempts wait.
     pub async fn linger(&mut self, max: Duration) {
+        let in_flight = self.proxy_in_flight.clone();
+        let proxying = || {
+            in_flight
+                .as_ref()
+                .is_some_and(|n| n.load(Ordering::Relaxed) > 0)
+        };
+        let max = if proxying() {
+            max.max(scent_capture::proxy::CONNECT_TIMEOUT)
+        } else {
+            max
+        };
         let until = tokio::time::Instant::now() + max;
         loop {
-            let waiting = self
-                .store
-                .rows()
-                .iter()
-                .any(|r| r.flow.status == Status::Connecting);
+            let waiting = proxying()
+                || self
+                    .store
+                    .rows()
+                    .iter()
+                    .any(|r| r.flow.status == Status::Connecting);
             if !waiting {
                 return;
             }
@@ -276,7 +294,6 @@ impl Session {
             &self.store,
             &report::Options {
                 target: self.target.clone(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
                 filter,
                 ended: event::now(),
             },

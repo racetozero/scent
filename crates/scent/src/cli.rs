@@ -246,7 +246,7 @@ pub const EXIT_BLOCKED: i32 = 10;
 /// Options shared by every command that captures.
 #[derive(Args, Debug, Clone, Default)]
 pub struct CaptureArgs {
-    /// Stop after this long (30s, 5m, 1h). Without it, stop with Ctrl-C (agents: 30s; `run`: when the command exits, at most 10m).
+    /// Stop after this long (30s, 5m, 1h). Without it, stop with Ctrl-C, or for `run` when the command exits (agents: after 30s, or 10m for `run`).
     #[arg(short = 'd', long, value_parser = parse_duration, help_heading = "Capture")]
     pub duration: Option<Duration>,
     /// How to capture.

@@ -11,7 +11,7 @@ use scent_core::tracker;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::cli::{CaptureArgs, ReportArgs, RunArgs, WatchArgs};
+use crate::cli::{CaptureArgs, ReportArgs, ReportOpts, RunArgs, WatchArgs};
 use crate::output::{self, Code, Failure};
 use crate::session::{Ended, Session};
 
@@ -33,11 +33,11 @@ pub fn capture_options(args: &CaptureArgs) -> Options {
     }
 }
 
-fn linger(args: &CaptureArgs) -> Duration {
+pub(crate) fn linger(args: &CaptureArgs) -> Duration {
     Duration::from_secs_f64(args.syn_timeout + 0.5)
 }
 
-fn duration(args: &CaptureArgs, agent: bool) -> Option<Duration> {
+pub(crate) fn duration(args: &CaptureArgs, agent: bool) -> Option<Duration> {
     args.duration.or_else(|| agent.then_some(AGENT_DURATION))
 }
 
@@ -93,29 +93,46 @@ pub async fn stop(session: &mut Session, mut capture: Capture) {
     session.drain();
 }
 
-/// Print the report (or the agent envelope) and pick the exit code.
+/// Print the report of a capture (or the agent envelope) and pick the exit
+/// code.
 pub fn finish(
     session: &Session,
     args: &CaptureArgs,
     agent: bool,
     after_tui: bool,
-    extra: Value,
+    mut meta: Value,
 ) -> Result<i32, Failure> {
     let report = session.report(args.report.filter(args.loopback));
-    let code = args.report.exit_code(&report);
+    if let Some(path) = session.recording() {
+        meta["recording"] = json!(path.display().to_string());
+    }
+    let code = emit(&report, &args.report, agent, after_tui, meta)?;
+    if !agent && let Some(path) = session.recording() {
+        eprintln!(
+            "scent: recording saved in {0}; render it again with `scent report {0} --format markdown`",
+            path.display()
+        );
+    }
+    Ok(code)
+}
+
+/// Print a report as asked (format, file), or the agent envelope with `meta`,
+/// and return the exit code. Back from the terminal UI with neither a format
+/// nor a file asked for, only the blocked part goes on screen.
+fn emit(
+    report: &report::Report,
+    opts: &ReportOpts,
+    agent: bool,
+    after_tui: bool,
+    mut meta: Value,
+) -> Result<i32, Failure> {
+    let code = opts.exit_code(report);
     if agent {
-        let mut meta = json!({ "exit_code": code });
-        if let Some(path) = session.recording() {
-            meta["recording"] = json!(path.display().to_string());
-        }
-        if let (Value::Object(meta), Value::Object(extra)) = (&mut meta, extra) {
-            meta.extend(extra);
-        }
-        let data = serde_json::to_value(&report).unwrap_or(Value::Null);
-        output::print_envelope(data, meta);
+        meta["exit_code"] = json!(code);
+        output::print_envelope(serde_json::to_value(report).unwrap_or(Value::Null), meta);
         return Ok(code);
     }
-    if after_tui {
+    if after_tui && opts.format.is_none() && opts.output.is_none() {
         // Back from the UI: leave the blocked part on screen.
         let mut short = report.clone();
         short
@@ -131,20 +148,11 @@ pub fn finish(
             print!("{}", report::render(&short, Format::Table));
         }
     } else {
-        let format = args.report.format.map(Into::into).unwrap_or(Format::Table);
-        output::write_text(
-            args.report.output.as_deref(),
-            &report::render(&report, format),
-        )?;
-        if let Some(path) = &args.report.output {
+        let format = opts.format.map(Into::into).unwrap_or(Format::Table);
+        output::write_text(opts.output.as_deref(), &report::render(report, format))?;
+        if let Some(path) = &opts.output {
             eprintln!("scent: wrote {}", path.display());
         }
-    }
-    if let Some(path) = session.recording() {
-        eprintln!(
-            "scent: recording saved in {0}; render it again with `scent report {0} --format markdown`",
-            path.display()
-        );
     }
     Ok(code)
 }
@@ -275,8 +283,9 @@ fn shell_join(words: &[String]) -> String {
         .join(" ")
 }
 
-/// The proxy set in the environment, of any scheme, without credentials.
-fn existing_proxy() -> Option<String> {
+/// The proxy set in the environment, of any scheme, in the order clients
+/// look for it.
+fn proxy_variable() -> Option<String> {
     [
         "HTTPS_PROXY",
         "https_proxy",
@@ -287,27 +296,18 @@ fn existing_proxy() -> Option<String> {
     ]
     .iter()
     .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
-    .map(|value| match value.split_once("://") {
+}
+
+/// The environment's proxy without credentials, to show.
+fn existing_proxy() -> Option<String> {
+    proxy_variable().map(|value| match value.split_once("://") {
         Some((scheme, rest)) => format!("{scheme}://{}", rest.rsplit('@').next().unwrap_or(rest)),
         None => value.rsplit('@').next().unwrap_or(&value).to_owned(),
     })
 }
 
 fn upstream_proxy() -> Option<scent_capture::proxy::Upstream> {
-    [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ]
-    .iter()
-    .find_map(|name| {
-        std::env::var(name)
-            .ok()
-            .and_then(|v| scent_capture::proxy::Upstream::parse(&v))
-    })
+    proxy_variable().and_then(|v| scent_capture::proxy::Upstream::parse(&v))
 }
 
 pub async fn run(args: RunArgs, agent: bool) -> Result<i32, Failure> {
@@ -344,6 +344,8 @@ pub async fn run(args: RunArgs, agent: bool) -> Result<i32, Failure> {
                     format!("cannot start the logging proxy: {e}"),
                 )
             })?;
+        session.proxy_in_flight = Some(proxy.in_flight);
+        let proxy = proxy.addr;
         let url = format!("http://{proxy}");
         for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
             extra.push((name.into(), url.clone()));
@@ -477,6 +479,7 @@ pub async fn run(args: RunArgs, agent: bool) -> Result<i32, Failure> {
     let mut exit: Option<std::process::ExitStatus> = None;
     let mut killed = false;
     let mut ended = Ended::Done;
+    let mut shown = Ok(());
     if tui {
         let (status_tx, status_rx) = watch::channel(
             log_path
@@ -498,7 +501,8 @@ pub async fn run(args: RunArgs, agent: bool) -> Result<i32, Failure> {
                 _ = kill_rx => (stop_command(&mut child, own_group).await, true),
             }
         });
-        run_tui(&mut session, capture_args, duration, false, Some(status_rx)).await?;
+        // Stop the command even when the UI fails (a dropped terminal).
+        shown = run_tui(&mut session, capture_args, duration, false, Some(status_rx)).await;
         let _ = kill_tx.send(());
         if let Ok((status, was_killed)) = waiter.await {
             exit = status;
@@ -519,6 +523,7 @@ pub async fn run(args: RunArgs, agent: bool) -> Result<i32, Failure> {
         session.linger(linger(capture_args)).await;
     }
     stop(&mut session, capture).await;
+    shown?;
     let child_exit = exit.and_then(|s| s.code());
     if !agent && !tui {
         match (child_exit, killed) {
@@ -571,7 +576,6 @@ impl scent_tui::Feed for Replay {
             &self.store,
             &report::Options {
                 target: self.target.clone(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
                 filter,
                 ended: self.ended,
             },
@@ -602,23 +606,15 @@ pub async fn report(args: ReportArgs, agent: bool) -> Result<i32, Failure> {
         scent_tui::run(&mut replay, config)
             .await
             .map_err(|e| Failure::new(Code::Internal, format!("the terminal UI failed: {e}")))?;
-        return Ok(0);
     }
     let report = scent_tui::Feed::report(&replay, filter);
-    let code = args.report.exit_code(&report);
-    if agent {
-        output::print_envelope(
-            serde_json::to_value(&report).unwrap_or(Value::Null),
-            json!({ "exit_code": code, "recording": args.recording.display().to_string() }),
-        );
-    } else {
-        let format = args.report.format.map(Into::into).unwrap_or(Format::Table);
-        output::write_text(
-            args.report.output.as_deref(),
-            &report::render(&report, format),
-        )?;
-    }
-    Ok(code)
+    emit(
+        &report,
+        &args.report,
+        agent,
+        args.tui && !agent,
+        json!({ "recording": args.recording.display().to_string() }),
+    )
 }
 
 #[cfg(test)]

@@ -8,13 +8,16 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use scent_core::event::{self, Event, ProxyRecord, Status};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest an attempt through the proxy waits for its outcome.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAD_LIMIT: usize = 64 * 1024;
 
 /// A proxy that this proxy forwards to (`http://[user:password@]host:port`).
@@ -106,10 +109,19 @@ pub fn status_of(error: &io::Error) -> Status {
     }
 }
 
-/// Start the proxy on 127.0.0.1 and an ephemeral port; returns its address.
-pub async fn start(tx: crate::Sender, upstream: Option<Upstream>) -> io::Result<SocketAddr> {
+/// A running proxy: its address, and how many attempts still wait for their
+/// outcome (a capture waits for them before it reports).
+pub struct Proxy {
+    pub addr: SocketAddr,
+    pub in_flight: Arc<AtomicUsize>,
+}
+
+/// Start the proxy on 127.0.0.1 and an ephemeral port.
+pub async fn start(tx: crate::Sender, upstream: Option<Upstream>) -> io::Result<Proxy> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let addr = listener.local_addr()?;
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let counter = in_flight.clone();
     tokio::spawn(async move {
         loop {
             let client = match listener.accept().await {
@@ -122,12 +134,13 @@ pub async fn start(tx: crate::Sender, upstream: Option<Upstream>) -> io::Result<
             };
             let tx = tx.clone();
             let upstream = upstream.clone();
+            let counter = counter.clone();
             tokio::spawn(async move {
-                let _ = handle(client, tx, upstream).await;
+                let _ = handle(client, tx, upstream, &counter).await;
             });
         }
     });
-    Ok(addr)
+    Ok(Proxy { addr, in_flight })
 }
 
 async fn read_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
@@ -139,7 +152,7 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         head.extend_from_slice(&chunk[..n]);
-        if memchr_find(&head, b"\r\n\r\n").is_some() {
+        if memchr::memmem::find(&head, b"\r\n\r\n").is_some() {
             return Ok(head);
         }
         if head.len() > HEAD_LIMIT {
@@ -149,10 +162,6 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
             ));
         }
     }
-}
-
-fn memchr_find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 fn split_authority(authority: &str, default_port: u16) -> Option<(String, u16)> {
@@ -211,10 +220,11 @@ async fn handle(
     mut client: TcpStream,
     tx: crate::Sender,
     upstream: Option<Upstream>,
+    in_flight: &AtomicUsize,
 ) -> io::Result<()> {
     let head = read_head(&mut client).await?;
-    let end = memchr_find(&head, b"\r\n\r\n").map_or(head.len(), |n| n + 4);
-    let line_end = memchr_find(&head, b"\r\n").unwrap_or(end);
+    let end = memchr::memmem::find(&head, b"\r\n\r\n").map_or(head.len(), |n| n + 4);
+    let line_end = memchr::memmem::find(&head, b"\r\n").unwrap_or(end);
     let line = String::from_utf8_lossy(&head[..line_end]).into_owned();
     let mut parts = line.split(' ');
     let method = parts.next().unwrap_or_default().to_owned();
@@ -270,11 +280,19 @@ async fn handle(
     };
 
     let started = event::now();
-    let result = match (&upstream, &rewritten) {
-        (Some(up), None) => connect_via(up, &host, port).await,
-        (Some(up), Some(_)) => connect(&up.host, up.port).await,
-        (None, _) => connect(&host, port).await,
+    in_flight.fetch_add(1, Ordering::Relaxed);
+    // One limit for the whole attempt: an upstream proxy can hold a CONNECT
+    // it will not allow without ever answering.
+    let attempt = async {
+        match (&upstream, &rewritten) {
+            (Some(up), None) => connect_via(up, &host, port).await,
+            (Some(up), Some(_)) => connect(&up.host, up.port).await,
+            (None, _) => connect(&host, port).await,
+        }
     };
+    let result = tokio::time::timeout(CONNECT_TIMEOUT, attempt)
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
     let mut record = ProxyRecord {
         ts: started,
         host: scent_core::addr::host_name(host.as_bytes())
@@ -298,6 +316,7 @@ async fn handle(
             record.status = status_of(&error);
             record.error = Some(error.to_string());
             tx.send(vec![Event::Proxy(record)]).await;
+            in_flight.fetch_sub(1, Ordering::Relaxed);
             let body = format!("scent proxy could not reach {host}:{port}: {error}\n");
             client
                 .write_all(format!("HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes())
@@ -306,6 +325,7 @@ async fn handle(
         }
     };
     tx.send(vec![Event::Proxy(record)]).await;
+    in_flight.fetch_sub(1, Ordering::Relaxed);
     match rewritten {
         None => {
             client
@@ -366,18 +386,22 @@ mod tests {
         tokio::spawn(async move {
             let (mut s, _) = corp.accept().await.unwrap();
             let head = read_head(&mut s).await.unwrap();
-            let reply: &[u8] =
-                if memchr_find(&head, b"Proxy-Authorization: Basic dXNlcjpwdw==").is_some() {
-                    b"HTTP/1.1 200 OK\r\n\r\n"
-                } else {
-                    b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"
-                };
+            let reply: &[u8] = if memchr::memmem::find(
+                &head,
+                b"Proxy-Authorization: Basic dXNlcjpwdw==",
+            )
+            .is_some()
+            {
+                b"HTTP/1.1 200 OK\r\n\r\n"
+            } else {
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"
+            };
             s.write_all(reply).await.unwrap();
         });
         let upstream = Upstream::parse(&format!("http://user:pw@127.0.0.1:{corp_port}"));
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         let proxy = start(crate::Sender::new(tx, 0), upstream).await.unwrap();
-        let mut client = TcpStream::connect(proxy).await.unwrap();
+        let mut client = TcpStream::connect(proxy.addr).await.unwrap();
         client
             .write_all(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
             .await
@@ -403,7 +427,7 @@ mod tests {
         });
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         let proxy = start(crate::Sender::new(tx, 0), None).await.unwrap();
-        let mut client = TcpStream::connect(proxy).await.unwrap();
+        let mut client = TcpStream::connect(proxy.addr).await.unwrap();
         client
             .write_all(format!("CONNECT 127.0.0.1:{target_port} HTTP/1.1\r\n\r\nping").as_bytes())
             .await
@@ -424,7 +448,7 @@ mod tests {
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed_port = closed.local_addr().unwrap().port();
         drop(closed);
-        let mut client = TcpStream::connect(proxy).await.unwrap();
+        let mut client = TcpStream::connect(proxy.addr).await.unwrap();
         client
             .write_all(format!("CONNECT 127.0.0.1:{closed_port} HTTP/1.1\r\n\r\n").as_bytes())
             .await

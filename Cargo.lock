@@ -2624,6 +2624,7 @@ name = "scent-capture"
 version = "0.0.1"
 dependencies = [
  "if-addrs",
+ "memchr",
  "netstat2",
  "nix 0.32.0",
  "pcap",

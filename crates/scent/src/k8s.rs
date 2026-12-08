@@ -16,7 +16,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
-use crate::capture::{self, AGENT_DURATION};
+use crate::capture;
 use crate::cli::{K8sArgs, Via};
 use crate::output::{Code, Failure};
 use crate::session::{self, Batch, Ended, Session};
@@ -357,9 +357,7 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
     let label = format!("{} in {}", resolved.label, cluster.namespace);
     let capture_args = &args.capture;
     let tui = crate::use_tui(agent, capture_args);
-    let duration = capture_args
-        .duration
-        .or_else(|| agent.then_some(AGENT_DURATION));
+    let duration = capture::duration(capture_args, agent);
     let mut session = Session::new(&label, capture_args.save.as_deref())?;
 
     let mut probe_args = vec![
@@ -449,7 +447,8 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
                     .await;
                 if ended != Ended::Interrupted {
                     session
-                        .linger(Duration::from_secs_f64(capture_args.syn_timeout + 1.5))
+                        // Probes send every 500 ms, over the network.
+                        .linger(capture::linger(capture_args) + Duration::from_secs(1))
                         .await;
                 }
             }

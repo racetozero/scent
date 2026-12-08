@@ -75,7 +75,6 @@ pub struct Report {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub target: String,
-    pub version: String,
     pub filter: Filter,
     pub ended: Ts,
 }
@@ -167,7 +166,7 @@ pub fn build(store: &Store, options: &Options) -> Report {
     Report {
         meta: Meta {
             tool: "scent",
-            version: options.version.clone(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
             target: options.target.clone(),
             started_at: rfc3339(store.started),
             ended_at: rfc3339(options.ended),
@@ -645,7 +644,6 @@ mod tests {
             &store,
             &Options {
                 target: "all processes".into(),
-                version: "0.1.0".into(),
                 filter: Filter::default(),
                 ended: store.started + 10 * SECOND,
             },
@@ -737,7 +735,6 @@ mod tests {
             &store,
             &Options {
                 target: "pid 7".into(),
-                version: "0.1.0".into(),
                 filter: Filter::default(),
                 ended: 2 * SECOND,
             },
