@@ -204,9 +204,12 @@ def build(args: argparse.Namespace) -> None:
     })
     train(binary(instrumented, target), profiles, args.packets)
 
-    raw = sorted(profiles.glob('*.profraw'))
-    if not raw or any(p.stat().st_size == 0 for p in raw):
-        raise RuntimeError('training left no complete profile: scent must exit through main, not abort or a signal')
+    found = sorted(profiles.glob('*.profraw'))
+    raw = [p for p in found if p.stat().st_size > 0]
+    if len(raw) < len(found):
+        print(f'::warning::{len(found) - len(raw)} of {len(found)} PGO profiles are empty (a process that did not return from main)', flush=True)
+    if not raw:
+        raise RuntimeError('training left no complete profile: scent must return from main, not exit, abort or die by a signal')
     merged = root / 'scent.profdata'
     run([str(profdata), 'merge', '-o', str(merged), *map(str, raw)], environment)
     summary = run([str(profdata), 'show', '--detailed-summary', '--detailed-summary-cutoffs=950000', str(merged)],

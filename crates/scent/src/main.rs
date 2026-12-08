@@ -12,6 +12,7 @@ mod skill;
 mod update;
 
 use std::io::IsTerminal;
+use std::process::ExitCode;
 
 use clap::CommandFactory;
 
@@ -32,14 +33,18 @@ fn command_name(command: &Option<Command>) -> &'static str {
     }
 }
 
-fn main() {
+// main returns its code instead of calling `std::process::exit`: on Windows
+// that is `ExitProcess`, which skips the C runtime's exit handlers (and with
+// them the PGO profile write of the training build).
+fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().collect();
     let cli = match Cli::parse_from_args(&argv) {
         Ok(cli) => cli,
         Err(error) => {
             // Help and version go to stdout and are not errors.
             if !error.use_stderr() {
-                error.exit();
+                let _ = error.print();
+                return ExitCode::SUCCESS;
             }
             // Agent mode decides how even argument errors are printed; read
             // `--agent` and SCENT_AGENT the way the parser does.
@@ -54,7 +59,7 @@ fn main() {
             } else {
                 let _ = error.print();
             }
-            std::process::exit(Code::Invalid.exit());
+            return exit(Code::Invalid.exit());
         }
     };
     let agent = cli.agent;
@@ -69,7 +74,7 @@ fn main() {
                 agent,
                 &Failure::new(Code::Internal, format!("cannot start the runtime: {error}")),
             );
-            std::process::exit(Code::Internal.exit());
+            return exit(Code::Internal.exit());
         }
     };
     let code = runtime.block_on(dispatch(cli));
@@ -82,7 +87,12 @@ fn main() {
     };
     // Capture threads blocked in a system call end with the process.
     runtime.shutdown_timeout(std::time::Duration::from_millis(200));
-    std::process::exit(code);
+    exit(code)
+}
+
+fn exit(code: i32) -> ExitCode {
+    // Every code scent returns is 0 to 10.
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
 async fn dispatch(cli: Cli) -> Result<i32, Failure> {
