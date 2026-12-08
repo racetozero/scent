@@ -191,10 +191,45 @@ fn timed_out((client, server, _): DnsKey, pending: Pending) -> Event {
     })
 }
 
+/// A [`FlowKey`] packed into integers for the flow index: hashing and
+/// comparing three integers costs a fraction of the enum-rich `FlowKey`.
+/// IPv4 addresses take the low 32 bits; the family is part of `rest`, so an
+/// IPv4 flow never equals an IPv6 one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    local: u128,
+    remote: u128,
+    /// Local port, remote port, IPv6 bit, protocol bit.
+    rest: u64,
+}
+
+fn ip_bits(ip: IpAddr) -> (u128, u64) {
+    match ip {
+        IpAddr::V4(v4) => (u128::from(u32::from(v4)), 0),
+        IpAddr::V6(v6) => (u128::from(v6), 1),
+    }
+}
+
+impl Key {
+    fn new(proto: Proto, local: Endpoint, remote: Endpoint) -> Self {
+        let (l, l6) = ip_bits(local.ip);
+        let (r, r6) = ip_bits(remote.ip);
+        Key {
+            local: l,
+            remote: r,
+            rest: (u64::from(local.port) << 32)
+                | (u64::from(remote.port) << 16)
+                | (l6 << 2)
+                | (r6 << 3)
+                | u64::from(proto == Proto::Udp),
+        }
+    }
+}
+
 pub struct Tracker {
     cfg: Config,
     local: HashSet<IpAddr, RandomState>,
-    index: HashMap<FlowKey, u32, RandomState>,
+    index: HashMap<Key, u32, RandomState>,
     slots: Vec<Slot>,
     free: Vec<u32>,
     dirty: Vec<u32>,
@@ -442,17 +477,10 @@ impl Tracker {
         dst: Endpoint,
         (initiator_is_src, inferred): (bool, bool),
     ) -> Option<(u32, bool)> {
-        let (src_local, both_local) =
-            self.src_is_local(&src.ip, &dst.ip, meta.hint, initiator_is_src);
-        let (local, remote) = if src_local { (src, dst) } else { (dst, src) };
-        let key = FlowKey {
-            proto,
-            local,
-            remote,
-        };
-        // The oriented key first: replies hit on the first lookup.
-        if let Some((slot, direct)) = self.lookup(proto, local, remote) {
-            let from_local = direct == src_local;
+        // A known flow, in either orientation; which one matched says
+        // whether the packet came from its local end. Only a new flow needs
+        // to know which addresses are local.
+        if let Some((slot, from_local)) = self.lookup(proto, src, dst) {
             // One interface per direction: a copy of the same packet on a
             // bridge or veth is dropped, a reply on another interface is not.
             let seen = &mut self.slots[slot as usize].ifindex[usize::from(from_local)];
@@ -466,6 +494,14 @@ impl Tracker {
             }
             return Some((slot, from_local));
         }
+        let (src_local, both_local) =
+            self.src_is_local(&src.ip, &dst.ip, meta.hint, initiator_is_src);
+        let (local, remote) = if src_local { (src, dst) } else { (dst, src) };
+        let key = FlowKey {
+            proto,
+            local,
+            remote,
+        };
         if self.index.len() >= MAX_FLOWS {
             self.stats.skipped += 1;
             if !self.full_warned {
@@ -528,7 +564,7 @@ impl Tracker {
                 (self.slots.len() - 1) as u32
             }
         };
-        self.index.insert(key, index);
+        self.index.insert(Key::new(proto, local, remote), index);
         self.timers
             .push(Reverse((meta.ts.saturating_add(timeout), index, id)));
         Some((index, src_local))
@@ -566,15 +602,14 @@ impl Tracker {
     /// The slot of a flow seen in either orientation, and whether `src` is
     /// its local end.
     fn lookup(&self, proto: Proto, src: Endpoint, dst: Endpoint) -> Option<(u32, bool)> {
-        let key = |local, remote| FlowKey {
-            proto,
-            local,
-            remote,
-        };
         self.index
-            .get(&key(src, dst))
+            .get(&Key::new(proto, src, dst))
             .map(|&slot| (slot, true))
-            .or_else(|| self.index.get(&key(dst, src)).map(|&slot| (slot, false)))
+            .or_else(|| {
+                self.index
+                    .get(&Key::new(proto, dst, src))
+                    .map(|&slot| (slot, false))
+            })
     }
 
     /// Free a live slot.
@@ -587,7 +622,8 @@ impl Tracker {
         }
         s.live = false;
         s.inspect = None;
-        self.index.remove(&s.flow.key);
+        let k = &s.flow.key;
+        self.index.remove(&Key::new(k.proto, k.local, k.remote));
         self.free.push(slot);
     }
 

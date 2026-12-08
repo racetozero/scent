@@ -173,6 +173,9 @@ pub struct Store {
     /// so an owner only applies to flows active around that time.
     owners: HashMap<(SourceId, Proto, Endpoint), OwnerSeen, RandomState>,
     by_local: HashMap<(SourceId, Proto, Endpoint), Vec<u32>, RandomState>,
+    /// One shared string per host name, so the rows of a busy destination
+    /// do not each hold a copy.
+    hosts: HashSet<Arc<str>, RandomState>,
     procs: HashMap<(SourceId, u32), ProcInfo, RandomState>,
     in_scope: std::cell::RefCell<HashMap<(SourceId, u32), bool, RandomState>>,
     pub proxies: Vec<(SourceId, ProxyRecord)>,
@@ -443,10 +446,18 @@ impl Store {
     /// answer for its remote address closest before it started.
     fn name_row(&mut self, at: u32) {
         let row = &self.rows[at as usize];
+        let mut intern = |name: &str| match self.hosts.get(name) {
+            Some(shared) => shared.clone(),
+            None => {
+                let shared: Arc<str> = Arc::from(name);
+                self.hosts.insert(shared.clone());
+                shared
+            }
+        };
         let (host, via) = if let Some(sni) = &row.flow.sni {
-            (Some(Arc::<str>::from(sni.as_str())), Via::Sni)
+            (Some(intern(sni)), Via::Sni)
         } else if let Some(host) = &row.flow.http_host {
-            (Some(Arc::<str>::from(host.as_str())), Via::Http)
+            (Some(intern(host)), Via::Http)
         } else if row.flow.direction == Direction::Egress {
             match self.dns_name(row.source, &row.flow.key.remote.ip, row.flow.first_seen) {
                 Some(name) => (Some(name), Via::Dns),
@@ -477,17 +488,18 @@ impl Store {
     }
 
     fn apply_dns(&mut self, source: SourceId, record: DnsRecord) {
-        let name: Arc<str> = Arc::from(record.name.as_str());
-        let at = match self.dns_index.get(&name) {
-            Some(&at) => at,
+        // A known name reuses its shared string: most records repeat one.
+        let (at, name) = match self.dns_index.get_key_value(record.name.as_str()) {
+            Some((name, &at)) => (at, name.clone()),
             None => {
+                let name: Arc<str> = Arc::from(record.name.as_str());
                 self.dns.push(DnsEntry {
                     name: record.name.clone(),
                     first_seen: record.ts,
                     ..DnsEntry::default()
                 });
                 self.dns_index.insert(name.clone(), self.dns.len() - 1);
-                self.dns.len() - 1
+                (self.dns.len() - 1, name)
             }
         };
         let entry = &mut self.dns[at];
@@ -642,8 +654,8 @@ impl Store {
             ..filter.clone()
         };
         let mut grouped = Grouped::default();
-        let mut index_in: HashMap<GroupKey, usize, RandomState> = HashMap::default();
-        let mut index_out: HashMap<GroupKey, usize, RandomState> = HashMap::default();
+        let mut index_in: HashMap<GroupKey<'_>, usize, RandomState> = HashMap::default();
+        let mut index_out: HashMap<GroupKey<'_>, usize, RandomState> = HashMap::default();
         for row in &self.rows {
             if !filter.keeps(row) {
                 continue;
@@ -655,7 +667,7 @@ impl Store {
             let attributed = class == Class::InScope;
             let flow = &row.flow;
             let name = match (&row.host, flow.direction) {
-                (Some(host), Direction::Egress) => GroupName::Host(host.clone()),
+                (Some(host), Direction::Egress) => GroupName::Host(host),
                 (_, Direction::Egress) => GroupName::Ip(flow.key.remote.ip),
                 (_, Direction::Ingress) => GroupName::Any,
             };
@@ -671,7 +683,7 @@ impl Store {
             } else {
                 (&mut grouped.unattributed, &mut index_out)
             };
-            let at = *index.entry(key.clone()).or_insert_with(|| {
+            let at = *index.entry(key).or_insert_with(|| {
                 list.push(Destination::new(&key, row, flow.first_seen));
                 list.len() - 1
             });
@@ -688,11 +700,11 @@ impl Store {
             }
             let key = GroupKey {
                 direction: Direction::Egress,
-                name: GroupName::Host(Arc::from(record.host.as_str())),
+                name: GroupName::Host(&record.host),
                 port: record.port,
                 proto: Proto::Tcp,
             };
-            let at = *index_in.entry(key.clone()).or_insert_with(|| {
+            let at = *index_in.entry(key).or_insert_with(|| {
                 grouped.attributed.push(Destination::proxy(&key, record));
                 grouped.attributed.len() - 1
             });
@@ -805,16 +817,17 @@ impl Filter {
     }
 }
 
-/// What a destination is called: built per row, so it allocates nothing.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum GroupName {
-    Host(Arc<str>),
+/// What a destination is called: built per row and borrowed from it, so it
+/// allocates nothing and touches no reference count.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum GroupName<'a> {
+    Host(&'a str),
     Ip(IpAddr),
     /// Ingress: any remote peer.
     Any,
 }
 
-impl std::fmt::Display for GroupName {
+impl std::fmt::Display for GroupName<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GroupName::Host(host) => f.write_str(host),
@@ -824,10 +837,10 @@ impl std::fmt::Display for GroupName {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct GroupKey {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GroupKey<'a> {
     direction: Direction,
-    name: GroupName,
+    name: GroupName<'a>,
     port: u16,
     proto: Proto,
 }
@@ -903,7 +916,7 @@ pub struct Destination {
 
 impl Destination {
     /// A destination with no attempts yet.
-    fn empty(key: &GroupKey, via: Via, at: Ts) -> Self {
+    fn empty(key: &GroupKey<'_>, via: Via, at: Ts) -> Self {
         Self {
             direction: key.direction,
             name: key.name.to_string(),
@@ -931,7 +944,7 @@ impl Destination {
         }
     }
 
-    fn new(key: &GroupKey, row: &Row, at: Ts) -> Self {
+    fn new(key: &GroupKey<'_>, row: &Row, at: Ts) -> Self {
         Self {
             host: row
                 .host
@@ -942,7 +955,7 @@ impl Destination {
         }
     }
 
-    fn proxy(key: &GroupKey, record: &ProxyRecord) -> Self {
+    fn proxy(key: &GroupKey<'_>, record: &ProxyRecord) -> Self {
         Self {
             host: Some(record.host.clone()),
             ..Self::empty(key, Via::Proxy, record.ts)
