@@ -8,6 +8,8 @@
 
 mod app;
 mod keys;
+#[cfg(test)]
+mod regressions;
 mod ui;
 
 use std::io;

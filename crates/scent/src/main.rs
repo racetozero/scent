@@ -7,6 +7,8 @@ mod doctor;
 mod k8s;
 mod output;
 mod probe;
+#[cfg(test)]
+mod regressions;
 mod session;
 mod skill;
 mod update;
