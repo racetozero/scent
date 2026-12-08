@@ -46,8 +46,12 @@ pub struct Sock {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::*;
+    use std::collections::VecDeque;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::time::Duration;
+
+    /// The most one refresh spends reading `/proc/*/fd`.
+    const SCAN_BUDGET: Duration = Duration::from_millis(5);
 
     pub struct Table {
         /// Read `/proc/<pid>/net` (another network namespace) instead of
@@ -56,11 +60,24 @@ mod imp {
         /// Scan only these processes for socket inodes.
         pids: Option<Vec<u32>>,
         inodes: HashMap<u64, u32>,
+        /// Inodes a whole sweep did not find (no readable process holds
+        /// them); not looked for again while they last.
         unresolved: HashSet<u64>,
-        scanned: Option<Instant>,
-        /// How long the last `/proc/*/fd` scan took; rescans wait five times
-        /// that (5 to 200 ms) so a busy host does not spend a core on them.
+        /// The sweep of every process in progress: pids still to read
+        /// (ascending, newest popped first), the inodes wanted when it began,
+        /// and its time so far.
+        sweep: Vec<u32>,
+        sweep_wanted: HashSet<u64>,
+        sweep_cost: Duration,
+        /// When the last sweep ended, and how long it took; the next waits
+        /// five times that (2 to 200 ms) so a busy host does not spend a
+        /// core on them.
+        swept: Option<Instant>,
         scan_cost: Duration,
+        /// The highest pid when the last sweep began, and the newest socket
+        /// owners: scanned first on every refresh (see `refresh`).
+        newest: u32,
+        recent: VecDeque<u32>,
         socks: Vec<Sock>,
         raw: Vec<(Proto, Endpoint, Option<Endpoint>, State, u64)>,
     }
@@ -143,25 +160,31 @@ mod imp {
                 pids,
                 inodes: HashMap::new(),
                 unresolved: HashSet::new(),
-                scanned: None,
+                sweep: Vec::new(),
+                sweep_wanted: HashSet::new(),
+                sweep_cost: Duration::ZERO,
+                swept: None,
                 scan_cost: Duration::ZERO,
+                newest: 0,
+                recent: VecDeque::new(),
                 socks: Vec::new(),
                 raw: Vec::new(),
             }
         }
 
-        /// Map the `wanted` socket inodes to processes. Newest processes
-        /// first (highest pids), and stop once every inode is found: the
-        /// owner of a new connection is usually a new process. Only sockets
-        /// of this table are kept (node mode walks every process of the
-        /// host), and inodes no readable process holds are not looked for
-        /// again while they last.
-        fn scan_fds(&mut self, wanted: &HashSet<u64>, table: &HashSet<u64>) {
-            let started = Instant::now();
-            let mut pids = self.pids.clone().unwrap_or_else(|| numeric_dirs("/proc"));
-            pids.sort_unstable_by(|a, b| b.cmp(a));
-            let mut missing = wanted.clone();
-            'pids: for pid in pids {
+        /// Read the fds of `pids` (ascending; newest popped first) until no
+        /// inode is `missing` or `deadline` passes, and record each owner.
+        /// Only sockets of this table are kept (node mode walks every
+        /// process of the host).
+        fn scan_fds(
+            &mut self,
+            pids: &mut Vec<u32>,
+            missing: &mut HashSet<u64>,
+            table: &HashSet<u64>,
+            deadline: Instant,
+        ) {
+            while !missing.is_empty() && Instant::now() < deadline {
+                let Some(pid) = pids.pop() else { break };
                 let Ok(dir) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
                     continue;
                 };
@@ -178,16 +201,15 @@ mod imp {
                         if table.contains(&inode) {
                             self.inodes.entry(inode).or_insert(pid);
                         }
-                        missing.remove(&inode);
-                        if missing.is_empty() {
-                            break 'pids;
+                        if missing.remove(&inode) && !self.recent.contains(&pid) {
+                            if self.recent.len() == 64 {
+                                self.recent.pop_front();
+                            }
+                            self.recent.push_back(pid);
                         }
                     }
                 }
             }
-            self.unresolved = missing;
-            self.scanned = Some(Instant::now());
-            self.scan_cost = started.elapsed();
         }
 
         /// The sockets now, or `None` when the table cannot be read (the
@@ -225,11 +247,51 @@ mod imp {
                 })
                 .map(|r| r.4)
                 .collect();
-            let wait =
-                (self.scan_cost * 5).clamp(Duration::from_millis(2), Duration::from_millis(200));
-            let stale = self.scanned.is_none_or(|at| at.elapsed() >= wait);
-            if !wanted.is_empty() && stale {
-                self.scan_fds(&wanted, &table);
+            if !wanted.is_empty() {
+                // A refused connection lives one round trip, and reading every
+                // fd of a busy host takes hundreds of milliseconds. So each
+                // refresh first reads where a new socket most likely is
+                // (processes newer than the sweep, recent socket owners), then
+                // goes on with the sweep of every process, each for at most
+                // SCAN_BUDGET, newest first.
+                let started = Instant::now();
+                let deadline = started + SCAN_BUDGET;
+                let mut missing = wanted;
+                let mut pids = self.pids.clone().unwrap_or_else(|| numeric_dirs("/proc"));
+                pids.sort_unstable();
+                let mut likely: Vec<u32> = pids
+                    .iter()
+                    .copied()
+                    .filter(|pid| *pid > self.newest || self.recent.contains(pid))
+                    .collect();
+                self.scan_fds(&mut likely, &mut missing, &table, deadline);
+                let wait = (self.scan_cost * 5)
+                    .clamp(Duration::from_millis(2), Duration::from_millis(200));
+                if self.sweep.is_empty()
+                    && !missing.is_empty()
+                    && self.swept.is_none_or(|at| at.elapsed() >= wait)
+                {
+                    self.newest = pids.last().copied().unwrap_or(0);
+                    self.sweep = pids;
+                    self.sweep_wanted = missing.clone();
+                    self.sweep_cost = Duration::ZERO;
+                }
+                if !self.sweep.is_empty() {
+                    let sweep_started = Instant::now();
+                    let mut sweep = std::mem::take(&mut self.sweep);
+                    self.scan_fds(&mut sweep, &mut missing, &table, deadline);
+                    self.sweep_cost += sweep_started.elapsed();
+                    if sweep.is_empty() || missing.is_empty() {
+                        let inodes = &self.inodes;
+                        self.sweep_wanted
+                            .retain(|inode| !inodes.contains_key(inode));
+                        self.unresolved = std::mem::take(&mut self.sweep_wanted);
+                        self.swept = Some(Instant::now());
+                        self.scan_cost = self.sweep_cost;
+                    } else {
+                        self.sweep = sweep;
+                    }
+                }
             }
             if self.inodes.len() > 2 * table.len() + 1024 {
                 self.inodes.retain(|inode, _| table.contains(inode));
