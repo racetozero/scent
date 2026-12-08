@@ -324,7 +324,7 @@ impl Slot {
             retried: flow.retries > 0,
             server_packets: server_packets > 0,
             client_packets: client_packets > 0,
-            late: now >= flow.first_seen + timeout,
+            late: now >= flow.first_seen.saturating_add(timeout),
         })
     }
 }
@@ -529,7 +529,8 @@ impl Tracker {
             }
         };
         self.index.insert(key, index);
-        self.timers.push(Reverse((meta.ts + timeout, index, id)));
+        self.timers
+            .push(Reverse((meta.ts.saturating_add(timeout), index, id)));
         Some((index, src_local))
     }
 
@@ -795,7 +796,7 @@ impl Tracker {
                 }
             }
         }
-        if now >= self.dns_swept + SECOND {
+        if now >= self.dns_swept.saturating_add(SECOND) {
             self.dns_swept = now;
             let mut expired = Vec::new();
             self.dns_pending.retain(|&key, pending| {

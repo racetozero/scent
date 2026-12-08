@@ -470,7 +470,7 @@ impl Store {
         // (with one second of clock slack between sources).
         names
             .iter()
-            .filter(|n| n.ts <= at + 1_000_000)
+            .filter(|n| n.ts <= at.saturating_add(1_000_000))
             .max_by_key(|n| (n.source == source, n.ts))
             .or_else(|| names.iter().max_by_key(|n| (n.source == source, n.ts)))
             .map(|n| n.name.clone())
@@ -725,8 +725,8 @@ impl Store {
 /// while the flow was alive. Ports are reused, so the time matters.
 fn owner_fits(&(_, ts, remote): &OwnerSeen, flow: &Flow) -> bool {
     remote.is_none_or(|r| r == flow.key.remote)
-        && flow.first_seen <= ts + OWNER_WINDOW
-        && ts <= flow.last_seen + OWNER_WINDOW
+        && flow.first_seen <= ts.saturating_add(OWNER_WINDOW)
+        && ts <= flow.last_seen.saturating_add(OWNER_WINDOW)
 }
 
 /// Allocates only for a value it keeps: called for every row.
@@ -1115,6 +1115,34 @@ mod tests {
             client: Endpoint::new(me(), 5000),
             server: Endpoint::new(me(), 53),
         }
+    }
+
+    /// A probe sends every timestamp; one at the end of time must not
+    /// overflow (a panic in debug builds, a wrong owner in release ones).
+    #[test]
+    fn timestamps_at_the_end_of_time_do_not_overflow() {
+        let mut store = Store::new(0);
+        let s = store.add_source("probe", None, Scope::All);
+        let mut late = flow(1, 4000, ip(1), 443, Status::Open);
+        late.first_seen = Ts::MAX;
+        late.last_seen = Ts::MAX;
+        store.apply(s, Event::Dns(dns("end.example", &[ip(1)], Ts::MAX)));
+        store.apply(
+            s,
+            Event::Owner(Owner {
+                proto: Proto::Tcp,
+                local: Endpoint::new(me(), 4000),
+                remote: None,
+                pid: 7,
+                ts: Ts::MAX,
+            }),
+        );
+        store.apply(s, Event::Flow(late));
+        let row = store.row(s, 1).unwrap();
+        assert_eq!(
+            (row.pid, row.host.as_deref()),
+            (Some(7), Some("end.example"))
+        );
     }
 
     #[test]
