@@ -215,7 +215,7 @@ drops and Kubernetes deletes it within seconds. If scent dies while the probe
 image still downloads, a 5-minute start deadline ends the Job.
 
 For air-gapped clusters, mirror the probe image and pass
-`--image registry.corp/scent:0.1.0` (or set `SCENT_IMAGE`). Run
+`--image registry.corp/scent:0.0.1` (or set `SCENT_IMAGE`). Run
 `scent doctor --k8s -n NAMESPACE` to check every permission first.
 
 Remember that the firewall sees the node, NAT gateway, or egress gateway
@@ -277,7 +277,9 @@ Under `sudo`, `scent run` runs the command as the user who ran sudo
 ## Performance
 
 Local work only. Apple M4, macOS 27.0.1, Rust 1.100.1, release build,
-`cargo bench -p scent-core` (criterion). Lower is better.
+`cargo bench -p scent-core` (criterion). Lower is better. Release archives are
+also built with profile-guided optimization (PGO); these numbers are from the
+plain build, so they do not include that gain.
 
 ### Packet processing
 
@@ -364,6 +366,7 @@ just capture-test   # packet capture end to end in Docker
 just k8s-test       # the probe image and a Deployment in a throwaway kind cluster
 just verify         # Spock models, Lean proofs, and the Rust code checked against both
 just bench          # per-packet cost
+just pgo-build      # a PGO release binary (add --packets to train packet capture under sudo)
 ```
 
 The workspace has five crates: `scent-core` (parsers, flow tracker, store,
@@ -381,7 +384,10 @@ attribution, proxy), `scent-k8s` (workloads and probes), `scent-tui`, and the
 
 The release script runs every check, tags the release, and starts the GitHub
 release workflow, which also publishes the Homebrew formula and the probe
-image.
+image. Each build job trains a PGO profile for its target with
+`scripts/pgo.py` (startup, a capture of loopback traffic with packet capture
+under sudo, and every report format), then builds the archive with it. Windows
+on ARM is built without PGO, because Rust has no profiling runtime for it.
 
 ## License
 

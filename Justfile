@@ -36,6 +36,10 @@ verify:
 bench:
     cargo bench -p scent-core --bench ingest
 
+# Build a release binary with profile-guided optimization (--packets trains the packet path under sudo).
+pgo-build *ARGS:
+    python3 scripts/pgo.py {{ARGS}}
+
 # Build and verify the release archive for this machine (versions and CHANGELOG must match).
 release-check VERSION:
     scripts/release.sh check {{VERSION}}
