@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.2
+
 - Fixed: on Linux, a connection between two local ends (127.0.0.1 to a local server, or a lookup to systemd-resolved at 127.0.0.53) showed only as the server's ingress, so the client's egress and failed lookups to a local resolver were missing. Both sides are now reported, each with its own process. IPv6 is covered by tests end to end.
 - Fixed: on busy Linux hosts, short connections (a refusal, a quick HTTPS request) were often unattributed: reading every process's sockets took longer than the connection lived. The likely owners are read first, and the full scan resumes in 5 ms steps.
 - Fixed: the Windows x64 release had no PGO profile (`std::process::exit` skips the exit handlers that write it).
