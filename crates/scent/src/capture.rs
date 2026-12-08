@@ -3,7 +3,7 @@
 use std::io::IsTerminal;
 use std::time::Duration;
 
-use scent_capture::{Capture, Method as CaptureMethod, Options};
+use scent_capture::{Capture, Options};
 use scent_core::event::{Event, SECOND};
 use scent_core::report::{self, Format, Report};
 use scent_core::store::{Filter, Scope, SourceId, Store};
@@ -11,7 +11,7 @@ use scent_core::tracker;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::cli::{CaptureArgs, Method, ReportArgs, RunArgs, WatchArgs};
+use crate::cli::{CaptureArgs, ReportArgs, RunArgs, WatchArgs};
 use crate::output::{self, Code, Failure};
 use crate::session::{Ended, Session};
 
@@ -22,11 +22,7 @@ pub const AGENT_RUN_DURATION: Duration = Duration::from_secs(600);
 
 pub fn capture_options(args: &CaptureArgs) -> Options {
     Options {
-        method: match args.method {
-            Method::Auto => CaptureMethod::Auto,
-            Method::Packets => CaptureMethod::Packets,
-            Method::Sockets => CaptureMethod::Sockets,
-        },
+        method: args.method.into(),
         interface: args.interface.clone(),
         loopback: args.loopback,
         tracker: tracker::Config {

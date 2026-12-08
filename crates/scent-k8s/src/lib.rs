@@ -31,9 +31,16 @@ use scent_core::store::{Batch, PodRef, SourceId};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub const DEFAULT_IMAGE: &str = concat!("ghcr.io/racetozero/scent:", env!("CARGO_PKG_VERSION"));
+/// A node probe's Job makes its pod.
+const JOB_POD_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 /// The probe's first line (its Hello, or an End with the reason it failed).
 const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest one probe start takes; past it, the start fails even when an
+/// API call hangs (the client sets no read timeout).
+pub const START_TIMEOUT: Duration = Duration::from_secs(
+    JOB_POD_TIMEOUT.as_secs() + READY_TIMEOUT.as_secs() + HELLO_TIMEOUT.as_secs(),
+);
 const NODE_CONTAINER: &str = "probe";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +216,16 @@ pub struct ProbeOptions {
     pub args: Vec<String>,
     /// The longest a probe may run; it exits by itself after this.
     pub max_duration: Duration,
+}
+
+impl ProbeOptions {
+    /// The `scent probe` arguments every probe gets.
+    fn probe_args(&self) -> impl Iterator<Item = String> + '_ {
+        self.args.iter().cloned().chain([
+            "--max-duration".to_owned(),
+            format!("{}s", self.max_duration.as_secs()),
+        ])
+    }
 }
 
 /// Every permission scent needs, as (verb, API group, resource,
@@ -531,7 +548,12 @@ impl Cluster {
     ) -> Result<Probe, Error> {
         let name = pod.metadata.name.clone().unwrap_or_default();
         match options.via {
-            Via::Ephemeral => self.start_ephemeral(pod, &name, options, tx, source).await,
+            Via::Ephemeral => tokio::time::timeout(
+                START_TIMEOUT,
+                self.start_ephemeral(pod, &name, options, tx, source),
+            )
+            .await
+            .unwrap_or_else(|_| Err(start_timeout(&name))),
             Via::Node => {
                 self.start_node(pod, &name, options, tx, source, cancel)
                     .await
@@ -556,7 +578,7 @@ impl Cluster {
         });
         let container = format!("scent-{}", suffix());
         let mut command = vec!["/scent".to_owned(), "probe".to_owned()];
-        command.extend(options.args.iter().cloned());
+        command.extend(options.probe_args());
         let mut spec = serde_json::json!({
             "name": container,
             "image": options.image,
@@ -588,7 +610,7 @@ impl Cluster {
                 }
             })?;
         self.wait_running(name, &container, true).await?;
-        self.attach(name, &container, None, tx, source).await
+        self.attach(name, &container, tx, source).await
     }
 
     async fn start_node(
@@ -626,9 +648,7 @@ impl Cluster {
             command.push("--pod-ip".into());
             command.push(ip.ip);
         }
-        command.extend(options.args.iter().cloned());
-        command.push("--max-duration".into());
-        command.push(format!("{}s", options.max_duration.as_secs()));
+        command.extend(options.probe_args());
         let namespace = options
             .probe_namespace
             .clone()
@@ -697,11 +717,13 @@ impl Cluster {
                 .wait_running(&probe_name, NODE_CONTAINER, false)
                 .await?;
             probe_cluster
-                .attach(&probe_name, NODE_CONTAINER, None, tx, source)
+                .attach(&probe_name, NODE_CONTAINER, tx, source)
                 .await
         };
         let result = tokio::select! {
-            result = started => result,
+            result = tokio::time::timeout(START_TIMEOUT, started) => {
+                result.unwrap_or_else(|_| Err(start_timeout(name)))
+            }
             _ = cancel.wait_for(|stop| *stop) => {
                 Err(Error::new(Kind::Api, "scent stopped before the probe started"))
             }
@@ -750,7 +772,7 @@ impl Cluster {
         let pods = self.pods();
         // `job-name`, not `batch.kubernetes.io/job-name`: only 1.27+ sets that.
         let selector = format!("job-name={job}");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let deadline = tokio::time::Instant::now() + JOB_POD_TIMEOUT;
         loop {
             let list = pods
                 .list(&ListParams::default().labels(&selector))
@@ -760,14 +782,17 @@ impl Cluster {
                 return Ok(name);
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(
-                    Error::new(Kind::Api, format!("job {job} made no pod within 30 s")).fix(
-                        format!(
-                            "Look at `kubectl describe job {job} -n {}`.",
-                            self.namespace
-                        ),
+                return Err(Error::new(
+                    Kind::Api,
+                    format!(
+                        "job {job} made no pod within {} s",
+                        JOB_POD_TIMEOUT.as_secs()
                     ),
-                );
+                )
+                .fix(format!(
+                    "Look at `kubectl describe job {job} -n {}`.",
+                    self.namespace
+                )));
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
@@ -848,7 +873,6 @@ impl Cluster {
         &self,
         pod_name: &str,
         container: &str,
-        cleanup: Option<NodeJob>,
         tx: tokio::sync::mpsc::Sender<Batch>,
         source: SourceId,
     ) -> Result<Probe, Error> {
@@ -963,9 +987,17 @@ impl Cluster {
             stdin,
             attached,
             reader,
-            cleanup,
+            cleanup: None,
         })
     }
+}
+
+fn start_timeout(pod: &str) -> Error {
+    Error::new(
+        Kind::Api,
+        format!("the probe for pod {pod} did not start within {} s", START_TIMEOUT.as_secs()),
+    )
+    .fix("Check that the API server answers (`kubectl get pods`) and that the cluster can pull the probe image (--image).")
 }
 
 fn api_error_for(error: kube::Error, kind: &str, name: &str, namespace: &str) -> Error {

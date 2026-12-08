@@ -8,13 +8,13 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use scent_capture::{Method as CaptureMethod, Options};
-use scent_core::event::{Event, SECOND};
-use scent_core::tracker;
+use scent_capture::Options;
+use scent_core::event::Event;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
-use crate::cli::{Method, ProbeArgs};
+use crate::capture;
+use crate::cli::{CaptureArgs, ProbeArgs};
 use crate::output::{Code, Failure};
 
 /// Node mode: the host-side interface of the pod's eth0 (its peer index).
@@ -37,24 +37,20 @@ fn emit(out: &mut impl Write, events: &[Event]) -> bool {
 
 pub async fn run(args: ProbeArgs) -> Result<i32, Failure> {
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-    if !args.no_wait {
-        match tokio::time::timeout(Duration::from_secs(300), stdin.next_line()).await {
-            Ok(Ok(Some(line))) if line.trim() == "start" => {}
-            _ => return Ok(0),
-        }
+    // A probe never attached exits on its own (scent-k8s START_DEADLINE).
+    match tokio::time::timeout(Duration::from_secs(300), stdin.next_line()).await {
+        Ok(Ok(Some(line))) if line.trim() == "start" => {}
+        _ => return Ok(0),
     }
     let mut options = Options {
-        method: match args.method {
-            Method::Auto => CaptureMethod::Auto,
-            Method::Packets => CaptureMethod::Packets,
-            Method::Sockets => CaptureMethod::Sockets,
-        },
-        flush: Duration::from_millis(args.flush_ms.clamp(50, 10_000)),
-        tracker: tracker::Config {
-            syn_timeout: (args.syn_timeout * SECOND as f64) as u64,
-            ..tracker::Config::default()
-        },
-        ..Options::default()
+        // Fewer, larger batches over the attach stream.
+        flush: Duration::from_millis(500),
+        ..capture::capture_options(&CaptureArgs {
+            method: args.method,
+            loopback: args.loopback,
+            syn_timeout: args.syn_timeout,
+            ..CaptureArgs::default()
+        })
     };
     let mut warnings = Vec::new();
     if let Some(uid) = &args.pod_uid {

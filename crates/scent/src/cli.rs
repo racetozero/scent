@@ -134,6 +134,16 @@ pub enum Method {
     Sockets,
 }
 
+impl From<Method> for scent_capture::Method {
+    fn from(method: Method) -> Self {
+        match method {
+            Method::Auto => Self::Auto,
+            Method::Packets => Self::Packets,
+            Method::Sockets => Self::Sockets,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Default)]
 pub enum DirectionArg {
     #[default]
@@ -399,11 +409,9 @@ pub struct ProbeArgs {
     /// Node mode: the pod addresses.
     #[arg(long = "pod-ip")]
     pub pod_ips: Vec<std::net::IpAddr>,
-    /// Start without waiting for `start` on stdin.
+    /// Keep traffic between the pod's own processes (loopback).
     #[arg(long)]
-    pub no_wait: bool,
-    #[arg(long, default_value_t = 500)]
-    pub flush_ms: u64,
+    pub loopback: bool,
     #[arg(long, default_value_t = 3.0, value_parser = parse_syn_timeout)]
     pub syn_timeout: f64,
     /// Stop after this long even if the client stays attached.

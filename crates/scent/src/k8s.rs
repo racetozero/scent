@@ -17,14 +17,18 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::capture::{self, AGENT_DURATION};
-use crate::cli::{K8sArgs, Method, Via};
+use crate::cli::{K8sArgs, Via};
 use crate::output::{Code, Failure};
 use crate::session::{self, Batch, Ended, Session};
+use clap::ValueEnum;
 
 const RESCAN: Duration = Duration::from_secs(3);
-/// Above the longest probe start: 30 s for a node Job's pod, 120 s to run,
-/// 30 s for the hello (scent-k8s).
-const FIRST_PROBE_TIMEOUT: Duration = Duration::from_secs(210);
+
+/// How long the command waits for its first probe: every start of a node
+/// probe, each begun at the next scan.
+fn first_probe_timeout() -> Duration {
+    (scent_k8s::START_TIMEOUT + RESCAN) * u32::from(STARTS)
+}
 
 fn confirm_node_mode(args: &K8sArgs, agent: bool) -> Result<(), Failure> {
     if args.via != Via::Node || args.yes {
@@ -97,9 +101,23 @@ impl Manager {
         let mut warned_limit = false;
         let mut interval = tokio::time::interval(RESCAN);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Pods of the last scan that are not running yet (Pending): while
+        // there are any, a failed start does not end the waiting command.
+        let mut waiting = 0usize;
+        let deadline = tokio::time::sleep(first_probe_timeout());
+        tokio::pin!(deadline);
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
+                () = &mut deadline, if first.is_some() => {
+                    let failure = last_failure.take().unwrap_or_else(|| {
+                        Failure::new(Code::Kubernetes, format!("no probe started within {} s", first_probe_timeout().as_secs()))
+                            .fix("Check that the target has running pods (`kubectl get pods`) and that the probe image can be pulled (--image).")
+                    });
+                    if let Some(first) = first.take() {
+                        let _ = first.send(Err(failure));
+                    }
+                }
                 Some(joined) = starting.join_next() => {
                     let Ok((uid, result)) = joined else { continue };
                     let slot = pods.get_mut(&uid);
@@ -134,13 +152,23 @@ impl Manager {
                                         message.push_str(fix);
                                     }
                                     self.send(id, vec![Event::Warning { message }, Event::End { reason: Some(failure.message.clone()) }]).await;
+                                    last_failure = Some(failure);
                                 }
                             }
-                            last_failure = Some(failure);
                         }
                     }
                 }
                 _ = interval.tick() => {
+                    // Probes that ended on their own free their place, also
+                    // while the API does not answer.
+                    for state in pods.values_mut() {
+                        if let PodState::Attached(_, probe) = state
+                            && probe.ended()
+                            && let PodState::Attached(_, probe) = std::mem::replace(state, PodState::Done)
+                        {
+                            stopping.spawn(probe.stop());
+                        }
+                    }
                     // A hung API call must not keep scent from stopping.
                     let found = tokio::select! {
                         _ = stop.changed() => break,
@@ -148,6 +176,8 @@ impl Manager {
                     };
                     let found = match found {
                         Ok(Ok(found)) => found,
+                        // The captured pod was deleted: no pods, so its probe stops.
+                        Ok(Err(error)) if self.single && error.kind == scent_k8s::Kind::NotFound && first.is_none() => Vec::new(),
                         Ok(Err(error)) => {
                             if self.single
                                 && let Some(first) = first.take() {
@@ -169,21 +199,25 @@ impl Manager {
                         let _ = first.send(Err(Failure::new(Code::Kubernetes, format!("{} is not running (phase {phase})", self.resolved.label))
                             .fix("Capture a running pod, or the workload that replaces it.")));
                     }
-                    // Probes that ended on their own free their place.
-                    for state in pods.values_mut() {
-                        if let PodState::Attached(_, probe) = state
-                            && probe.ended()
-                            && let PodState::Attached(_, probe) = std::mem::replace(state, PodState::Done)
-                        {
-                            stopping.spawn(probe.stop());
-                        }
-                    }
                     let mut current = HashSet::new();
                     over_limit = 0;
+                    waiting = 0;
                     for pod in &found {
                         let uid = pod.metadata.uid.clone().unwrap_or_default();
                         current.insert(uid.clone());
                         if !scent_k8s::is_running(pod) {
+                            let phase = pod.status.as_ref().and_then(|s| s.phase.as_deref());
+                            if matches!(phase, None | Some("Pending")) && pod.metadata.deletion_timestamp.is_none() {
+                                waiting += 1;
+                            }
+                            // A pod waiting for another try that stopped
+                            // running (finished, or terminating on a lost
+                            // node) is not tried again.
+                            if let Some(state @ PodState::Retry(..)) = pods.get_mut(&uid)
+                                && let PodState::Retry(id, _) = std::mem::replace(state, PodState::Done)
+                            {
+                                self.send(id, vec![Event::End { reason: Some("the pod stopped running".into()) }]).await;
+                            }
                             continue;
                         }
                         let (id, starts) = match pods.get(&uid) {
@@ -259,6 +293,7 @@ impl Manager {
             // waiting command waits its whole timeout for a generic error.
             if active == 0
                 && over_limit == 0
+                && waiting == 0
                 && let Some(failure) = last_failure.take()
                 && let Some(first) = first.take()
             {
@@ -285,7 +320,22 @@ impl Manager {
     }
 }
 
+/// The command-line name of a flag value.
+fn name_of(value: impl ValueEnum) -> String {
+    value
+        .to_possible_value()
+        .map(|v| v.get_name().to_owned())
+        .unwrap_or_default()
+}
+
 pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
+    if args.capture.interface.is_some() {
+        return Err(Failure::new(
+            Code::Invalid,
+            "--interface does not apply to `scent k8s`: each probe captures its pod's own interface",
+        )
+        .fix("Run again without --interface."));
+    }
     let target = args
         .target
         .as_deref()
@@ -312,11 +362,15 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
         .or_else(|| agent.then_some(AGENT_DURATION));
     let mut session = Session::new(&label, capture_args.save.as_deref())?;
 
-    let method = match capture_args.method {
-        Method::Auto => "auto",
-        Method::Packets => "packets",
-        Method::Sockets => "sockets",
-    };
+    let mut probe_args = vec![
+        "--method".to_owned(),
+        name_of(capture_args.method),
+        "--syn-timeout".to_owned(),
+        capture_args.syn_timeout.to_string(),
+    ];
+    if capture_args.loopback {
+        probe_args.push("--loopback".to_owned());
+    }
     let options = ProbeOptions {
         via: match args.via {
             Via::Ephemeral => scent_k8s::Via::Ephemeral,
@@ -330,14 +384,9 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
         probe_namespace: args.probe_namespace.clone(),
         // The capture's own limit plus a margin; without one, 12 hours.
         max_duration: duration.map_or(Duration::from_secs(12 * 3600), |d| {
-            d + FIRST_PROBE_TIMEOUT + Duration::from_secs(60)
+            d + first_probe_timeout() + Duration::from_secs(60)
         }),
-        args: vec![
-            "--method".into(),
-            method.into(),
-            "--syn-timeout".into(),
-            capture_args.syn_timeout.to_string(),
-        ],
+        args: probe_args,
     };
     let manager = Manager {
         cluster: cluster.clone(),
@@ -379,21 +428,22 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
         if progress {
             eprint!("scent: starting probes for {label}…");
         }
+        // The manager answers: a running probe, the reason none can start,
+        // or its own deadline.
         let first = {
-            let wait = tokio::time::timeout(FIRST_PROBE_TIMEOUT, first_rx);
             let interrupt = session::interrupted();
-            tokio::pin!(wait);
+            tokio::pin!(first_rx);
             tokio::pin!(interrupt);
             loop {
                 tokio::select! {
-                    result = &mut wait => break result,
+                    result = &mut first_rx => break result,
                     Some(batch) = session.rx.recv() => session.apply(batch),
-                    _ = &mut interrupt => break Ok(Ok(Err(Failure::new(Code::Invalid, "interrupted before a probe started")))),
+                    _ = &mut interrupt => break Ok(Err(Failure::new(Code::Invalid, "interrupted before a probe started"))),
                 }
             }
         };
         match first {
-            Ok(Ok(Ok(()))) => {
+            Ok(Ok(())) => {
                 ended = session
                     .collect(duration, std::future::pending::<()>(), progress)
                     .await;
@@ -403,14 +453,9 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
                         .await;
                 }
             }
-            Ok(Ok(Err(failure))) => fatal = Some(failure),
-            Ok(Err(_)) => {}
-            Err(_) => {
-                fatal = Some(
-                    Failure::new(Code::Kubernetes, format!("no probe started within {} s", FIRST_PROBE_TIMEOUT.as_secs()))
-                        .fix("Check that the target has running pods (`kubectl get pods`) and that the probe image can be pulled (--image)."),
-                );
-            }
+            Ok(Err(failure)) => fatal = Some(failure),
+            // The manager ended without an answer: scent is stopping.
+            Err(_) => {}
         }
     }
     let _ = stop_tx.send(true);
@@ -433,7 +478,7 @@ pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
         json!({
             "ended": ended,
             "namespace": cluster.namespace,
-            "via": format!("{:?}", args.via).to_lowercase(),
+            "via": name_of(args.via),
             "pods": session.store.sources.iter().map(|s| json!({
                 "pod": s.label,
                 "node": s.pod.as_ref().and_then(|p| p.node.clone()),
