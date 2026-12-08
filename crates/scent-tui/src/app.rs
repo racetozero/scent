@@ -646,11 +646,10 @@ impl App {
             };
             let agg = groups.entry(key).or_default();
             agg.flows += 1;
-            agg.dests.insert((
-                row.flow.key.remote.ip,
-                row.flow.key.remote.port,
-                row.flow.key.proto,
-            ));
+            // A server's clients are one service, not one destination each.
+            let server = row.flow.server();
+            agg.dests
+                .insert((server.ip, server.port, row.flow.key.proto));
             agg.blocked += usize::from(row.flow.status.blocked());
             agg.tx += row.flow.tx_bytes;
             agg.rx += row.flow.rx_bytes;

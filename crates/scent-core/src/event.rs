@@ -259,6 +259,41 @@ impl Flow {
             comm: None,
         }
     }
+
+    /// The end that serves: the remote end of egress, this host's end of
+    /// ingress. Its port names the service.
+    pub fn server(&self) -> Endpoint {
+        match self.direction {
+            Direction::Egress => self.key.remote,
+            Direction::Ingress => self.key.local,
+        }
+    }
+
+    /// The end that connects: the other one.
+    pub fn client(&self) -> Endpoint {
+        match self.direction {
+            Direction::Egress => self.key.local,
+            Direction::Ingress => self.key.remote,
+        }
+    }
+}
+
+/// The Kubernetes pod a source captures.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PodRef {
+    pub namespace: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The owning workload, such as `deployment/api`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<IpAddr>,
+    /// The pod shares the node network namespace: its traffic mixes with the
+    /// node's and the other host-network pods'.
+    #[serde(default)]
+    pub host_network: bool,
 }
 
 /// One DNS lookup: the query, and the answer when one came back.
@@ -389,7 +424,7 @@ pub enum Event {
     Source {
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pod: Option<crate::store::PodRef>,
+        pod: Option<PodRef>,
     },
     Hello(SourceInfo),
     Flow(Flow),

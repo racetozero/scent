@@ -24,35 +24,26 @@ use crate::{dns, http, quic, tls};
 pub struct Config {
     /// A SYN without an answer for this long counts as `no_reply`.
     pub syn_timeout: Ts,
-    /// A first datagram without an answer for this long counts as `no_reply`.
-    pub udp_timeout: Ts,
-    pub dns_timeout: Ts,
-    /// Forget flows idle for this long (they were already reported).
-    pub idle_timeout: Ts,
-    /// Forget finished flows idle for this long.
-    pub done_timeout: Ts,
-    /// Stop adding flows past this many.
-    pub max_flows: usize,
-    /// Keep each flow on the interface that showed it first, so a packet that
-    /// crosses a bridge and a veth counts once.
-    pub dedupe_ifindex: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             syn_timeout: 3 * SECOND,
-            udp_timeout: 5 * SECOND,
-            dns_timeout: 5 * SECOND,
-            idle_timeout: 300 * SECOND,
-            // Above the longest SYN backoff gap (32 s), so a late retry stays
-            // in its attempt.
-            done_timeout: 70 * SECOND,
-            max_flows: 1 << 20,
-            dedupe_ifindex: false,
         }
     }
 }
+
+/// A first datagram without an answer for this long counts as `no_reply`.
+const UDP_TIMEOUT: Ts = 5 * SECOND;
+const DNS_TIMEOUT: Ts = 5 * SECOND;
+/// Forget flows idle for this long (they were already reported).
+const IDLE_TIMEOUT: Ts = 300 * SECOND;
+/// Forget finished flows idle for this long: above the longest SYN backoff
+/// gap (32 s), so a late retry stays in its attempt.
+const DONE_TIMEOUT: Ts = 70 * SECOND;
+/// Stop adding flows past this many.
+const MAX_FLOWS: usize = 1 << 20;
 
 impl Config {
     /// How long a new flow waits for an answer; its timer and its `late` flag
@@ -60,7 +51,7 @@ impl Config {
     fn answer_timeout(&self, proto: Proto) -> Ts {
         match proto {
             Proto::Tcp => self.syn_timeout,
-            Proto::Udp => self.udp_timeout,
+            Proto::Udp => UDP_TIMEOUT,
         }
     }
 }
@@ -395,23 +386,12 @@ impl Tracker {
             local,
             remote,
         };
-        let found = self
-            .index
-            .get(&key)
-            .map(|&slot| (slot, src_local))
-            .or_else(|| {
-                let flipped = FlowKey {
-                    proto,
-                    local: remote,
-                    remote: local,
-                };
-                self.index.get(&flipped).map(|&slot| (slot, !src_local))
-            });
-        if let Some((slot, from_local)) = found {
+        if let Some((slot, from_local)) = self.lookup(proto, src, dst) {
             // One interface per direction: a copy of the same packet on a
             // bridge or veth is dropped, a reply on another interface is not.
             let seen = &mut self.slots[slot as usize].ifindex[usize::from(from_local)];
-            if self.cfg.dedupe_ifindex && meta.ifindex != 0 {
+            // Only Linux names the interface (meta.ifindex).
+            if meta.ifindex != 0 {
                 if *seen == 0 {
                     *seen = meta.ifindex;
                 } else if *seen != meta.ifindex {
@@ -420,14 +400,14 @@ impl Tracker {
             }
             return Some((slot, from_local));
         }
-        if self.index.len() >= self.cfg.max_flows {
+        if self.index.len() >= MAX_FLOWS {
             self.stats.skipped += 1;
             if !self.full_warned {
                 self.full_warned = true;
                 self.events.push(Event::Warning {
                     message: format!(
                         "the flow table is full ({} flows); new flows are not counted until old ones expire",
-                        self.cfg.max_flows
+                        MAX_FLOWS
                     ),
                 });
             }
@@ -497,10 +477,30 @@ impl Tracker {
             flow.pid = meta.pid;
             flow.comm = meta.comm.map(str::to_owned);
         }
+        self.mark(slot);
+    }
+
+    /// Queue a changed flow for the next flush, once.
+    fn mark(&mut self, slot: u32) {
+        let s = &mut self.slots[slot as usize];
         if !s.dirty {
             s.dirty = true;
             self.dirty.push(slot);
         }
+    }
+
+    /// The slot of a flow seen in either orientation, and whether `src` is
+    /// its local end.
+    fn lookup(&self, proto: Proto, src: Endpoint, dst: Endpoint) -> Option<(u32, bool)> {
+        let key = |local, remote| FlowKey {
+            proto,
+            local,
+            remote,
+        };
+        self.index
+            .get(&key(src, dst))
+            .map(|&slot| (slot, true))
+            .or_else(|| self.index.get(&key(dst, src)).map(|&slot| (slot, false)))
     }
 
     /// Free a live slot.
@@ -642,28 +642,15 @@ impl Tracker {
     }
 
     fn on_icmp(&mut self, meta: &Meta<'_>, kind: Unreachable, quoted: Quoted) {
-        let local = Endpoint::new(quoted.src, quoted.sport);
-        let remote = Endpoint::new(quoted.dst, quoted.dport);
-        let key = FlowKey {
-            proto: quoted.proto,
-            local,
-            remote,
-        };
-        let flipped = FlowKey {
-            proto: quoted.proto,
-            local: remote,
-            remote: local,
-        };
-        let Some(&slot) = self.index.get(&key).or_else(|| self.index.get(&flipped)) else {
+        let src = Endpoint::new(quoted.src, quoted.sport);
+        let dst = Endpoint::new(quoted.dst, quoted.dport);
+        let Some((slot, _)) = self.lookup(quoted.proto, src, dst) else {
             return;
         };
         let s = &mut self.slots[slot as usize];
         s.tcp.icmp = Some(kind);
         s.flow.status = s.status(meta.ts, &self.cfg);
-        if !s.dirty {
-            s.dirty = true;
-            self.dirty.push(slot);
-        }
+        self.mark(slot);
     }
 
     fn on_dns(&mut self, ts: Ts, src: Endpoint, dst: Endpoint, message: dns::Message) {
@@ -710,16 +697,13 @@ impl Tracker {
                 let status = s.status(now, &self.cfg);
                 if status != s.flow.status {
                     s.flow.status = status;
-                    if !s.dirty {
-                        s.dirty = true;
-                        self.dirty.push(slot);
-                    }
+                    self.mark(slot);
                 }
             }
         }
         if now >= self.dns_swept + SECOND {
             self.dns_swept = now;
-            let timeout = self.cfg.dns_timeout;
+            let timeout = DNS_TIMEOUT;
             let events = &mut self.events;
             self.dns_pending.retain(|&(client, server, _), pending| {
                 if pending.ts + timeout > now {
@@ -772,7 +756,7 @@ impl Tracker {
             }
             let idle = now.saturating_sub(s.flow.last_seen);
             let done = !matches!(s.flow.status, Status::Open | Status::Connecting);
-            if idle > self.cfg.idle_timeout || (done && idle > self.cfg.done_timeout) {
+            if idle > IDLE_TIMEOUT || (done && idle > DONE_TIMEOUT) {
                 self.retire(self.sweep_at as u32);
             }
         }
@@ -1426,7 +1410,7 @@ mod tests {
             )]
         );
         flows(&mut t, 1);
-        flows(&mut t, Config::default().done_timeout + SECOND);
+        flows(&mut t, DONE_TIMEOUT + SECOND);
         assert_eq!(t.stats().flows, 0);
     }
 
@@ -1483,10 +1467,7 @@ mod tests {
 
     #[test]
     fn duplicate_copies_from_another_interface_count_once() {
-        let mut t = Tracker::new(Config {
-            dedupe_ifindex: true,
-            ..Config::default()
-        });
+        let mut t = Tracker::new(Config::default());
         t.set_local([IpAddr::V4(Ipv4Addr::from(ME))]);
         let syn = tcp_v4(ME, 40300, WEB, 443, 1, SYN, b"");
         let mut meta = Meta::at(0);
@@ -1503,10 +1484,7 @@ mod tests {
     fn replies_on_another_interface_still_count() {
         // Policy routing: requests leave on one interface, replies come back
         // on another.
-        let mut t = Tracker::new(Config {
-            dedupe_ifindex: true,
-            ..Config::default()
-        });
+        let mut t = Tracker::new(Config::default());
         t.set_local([IpAddr::V4(Ipv4Addr::from(ME))]);
         let mut meta = Meta::at(0);
         meta.ifindex = 2;

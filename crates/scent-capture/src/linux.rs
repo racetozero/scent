@@ -21,7 +21,7 @@ use nix::sys::socket::{
 use nix::sys::time::{TimeVal, TimeValLike};
 use scent_core::event;
 use scent_core::parse;
-use scent_core::tracker::{Config, Hint, Meta, Tracker};
+use scent_core::tracker::{Hint, Meta, Tracker};
 
 use crate::pump::Pump;
 use crate::{Error, Options, Shared};
@@ -82,10 +82,13 @@ pub(crate) fn spawn(
         })?;
     let only: Option<u32> = options.interface.as_deref().map(index_of).transpose()?;
     let loopback_index = nix::net::if_::if_nametoindex("lo").unwrap_or(1);
-    let mut cfg: Config = options.tracker.clone();
-    cfg.dedupe_ifindex = true;
     let ifindexes = options.ifindexes.clone();
-    let mut pump = Pump::new(options, addresses, shared, Tracker::new(cfg));
+    let mut pump = Pump::new(
+        options,
+        addresses,
+        shared,
+        Tracker::new(options.tracker.clone()),
+    );
 
     let thread = std::thread::Builder::new()
         .name("scent-afpacket".into())

@@ -42,6 +42,13 @@ enum Line {
     Header(Header),
 }
 
+/// `Line::Event` for writing, without cloning the event.
+#[derive(Serialize)]
+struct EventLine<'a> {
+    s: SourceId,
+    e: &'a Event,
+}
+
 pub struct Session {
     pub store: Store,
     pub target: String,
@@ -175,13 +182,7 @@ impl Session {
     pub fn apply(&mut self, (source, events): Batch) {
         if let Some((path, writer)) = &mut self.recorder {
             let written = events.iter().try_for_each(|e| {
-                serde_json::to_writer(
-                    &mut *writer,
-                    &Line::Event {
-                        s: source,
-                        e: e.clone(),
-                    },
-                )?;
+                serde_json::to_writer(&mut *writer, &EventLine { s: source, e })?;
                 writer.write_all(b"\n")
             });
             if let Err(error) = written {

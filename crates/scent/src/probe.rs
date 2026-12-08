@@ -5,7 +5,6 @@
 //! closes (the client detached or quit), it stops.
 
 use std::io::Write;
-use std::net::IpAddr;
 use std::time::Duration;
 
 use scent_capture::Options;
@@ -70,12 +69,11 @@ pub async fn run(args: ProbeArgs) -> Result<u8, Failure> {
         // Socket inodes are unique on the host, so owners are searched among
         // all processes: the pod starts new ones all the time.
         options.pod_uid = Some(uid.clone());
-        let addrs: Vec<IpAddr> = args.pod_ips.clone();
-        if addrs.is_empty() {
+        // Fixed, even when empty: the node's own addresses are not the pod's.
+        if args.pod_ips.is_empty() {
             warnings.push("the pod has no address yet; direction may be guessed".to_owned());
-        } else {
-            options.local_addrs = Some(addrs);
         }
+        options.local_addrs = Some(args.pod_ips.clone());
         match host_ifindex(first) {
             Some(index) => options.ifindexes = vec![index],
             None => warnings.push(

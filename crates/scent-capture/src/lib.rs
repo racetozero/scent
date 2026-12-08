@@ -41,12 +41,11 @@ pub mod proxy;
 mod pump;
 pub mod sockets;
 
-/// Where batches of events go. Capture threads block when the consumer falls
-/// behind, so the kernel drops (and counts) packets instead of scent growing
-/// without bound.
 /// Where a capture sends its events: the consumer's channel, each batch
 /// tagged with the capture's source. No task sits in between, so once the
-/// capture threads have joined, their last batch is already queued.
+/// capture threads have joined, their last batch is already queued. Capture
+/// threads block when the consumer falls behind, so the kernel drops (and
+/// counts) packets instead of scent growing without bound.
 #[derive(Clone)]
 pub struct Sender {
     tx: tokio::sync::mpsc::Sender<Batch>,
@@ -93,7 +92,8 @@ pub struct Options {
     /// How often socket tables are read.
     pub poll: Duration,
     pub tracker: tracker::Config,
-    /// Node mode: these addresses (the pods') are the local side.
+    /// Node mode: these addresses (the pod's) are the local side, for the
+    /// whole capture; otherwise the host's, read again every few seconds.
     pub local_addrs: Option<Vec<IpAddr>>,
     /// Node mode: keep packets of these interface indexes only.
     pub ifindexes: Vec<u32>,
@@ -187,12 +187,14 @@ fn local_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn local_addresses(loopback: bool) -> Vec<IpAddr> {
+/// The host's addresses. Loopback is left out: the tracker counts it as
+/// local by itself.
+pub fn local_addresses() -> Vec<IpAddr> {
     if_addrs::get_if_addrs()
         .map(|list| {
             list.into_iter()
                 .map(|i| i.ip())
-                .filter(|ip| loopback || !ip.is_loopback())
+                .filter(|ip| !ip.is_loopback())
                 .collect()
         })
         .unwrap_or_default()
@@ -236,10 +238,7 @@ pub fn start(options: Options, tx: Sender) -> Result<Capture, Error> {
         stop: stop.clone(),
         owners: owners_tx,
     });
-    let addresses = options
-        .local_addrs
-        .clone()
-        .unwrap_or_else(|| local_addresses(options.loopback));
+    let addresses = options.local_addrs.clone().unwrap_or_else(local_addresses);
     let mut warnings = Vec::new();
     let mut threads = Vec::new();
 

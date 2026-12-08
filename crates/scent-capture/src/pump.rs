@@ -118,7 +118,7 @@ impl Pump {
             && now >= at
         {
             self.next_addresses = Some(now + ADDRESS_REFRESH);
-            self.tracker.set_local(local_addresses(self.loopback));
+            self.tracker.set_local(local_addresses());
         }
         true
     }

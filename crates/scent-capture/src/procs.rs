@@ -77,7 +77,10 @@ pub(crate) fn proc_pids() -> Vec<u32> {
         .unwrap_or_default()
 }
 
-/// Node mode: the processes of the pod with this UID, from their cgroups.
+/// Node mode: the processes of the pod with this UID, from their cgroups,
+/// oldest first: the first is the pod's sandbox (pause) process, which holds
+/// its network namespace as long as the pod lives. Start time, not pid order:
+/// pids wrap around.
 pub fn pod_pids(uid: &str) -> Vec<u32> {
     let wanted = uid.to_ascii_lowercase();
     let mut pids = Vec::new();
@@ -89,7 +92,13 @@ pub fn pod_pids(uid: &str) -> Vec<u32> {
             pids.push(pid);
         }
     }
-    pids.sort_unstable();
+    #[cfg(target_os = "linux")]
+    pids.sort_by_key(|&pid| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| imp::parse_stat(&stat))
+            .map_or(u64::MAX, |(_, _, start)| start)
+    });
     pids
 }
 

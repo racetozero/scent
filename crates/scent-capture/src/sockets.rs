@@ -71,9 +71,10 @@ mod imp {
         /// The next sweep waits five times the last one's time (2 to 200
         /// ms), so a busy host does not spend a core on them.
         next_sweep: Instant,
-        /// The highest pid when the last sweep began, and the newest socket
-        /// owners: scanned first on every refresh (see `refresh`).
-        newest: u32,
+        /// The processes when the last sweep began: any other is new and,
+        /// with the newest socket owners, scanned first on every refresh (see
+        /// `refresh`). A set, not the highest pid: pids wrap around.
+        swept_pids: HashSet<u32>,
         recent: VecDeque<u32>,
         socks: Vec<Sock>,
         raw: Vec<(Proto, Endpoint, Option<Endpoint>, State, u64)>,
@@ -151,7 +152,7 @@ mod imp {
                 sweep_wanted: HashSet::new(),
                 sweep_cost: Duration::ZERO,
                 next_sweep: Instant::now(),
-                newest: 0,
+                swept_pids: HashSet::new(),
                 recent: VecDeque::new(),
                 socks: Vec::new(),
                 raw: Vec::new(),
@@ -247,12 +248,12 @@ mod imp {
                 let mut likely: Vec<u32> = pids
                     .iter()
                     .copied()
-                    .filter(|pid| *pid > self.newest || self.recent.contains(pid))
+                    .filter(|pid| !self.swept_pids.contains(pid) || self.recent.contains(pid))
                     .collect();
                 self.scan_fds(&mut likely, &mut missing, &table, deadline);
                 if self.sweep.is_empty() && !missing.is_empty() && Instant::now() >= self.next_sweep
                 {
-                    self.newest = pids.last().copied().unwrap_or(0);
+                    self.swept_pids = pids.iter().copied().collect();
                     self.sweep = pids;
                     self.sweep_wanted = missing.clone();
                     self.sweep_cost = Duration::ZERO;

@@ -27,7 +27,6 @@ pub fn capture_options(args: &CaptureArgs) -> Options {
         loopback: args.loopback,
         tracker: tracker::Config {
             syn_timeout: (args.syn_timeout * SECOND as f64) as u64,
-            ..tracker::Config::default()
         },
         ..Options::default()
     }

@@ -26,23 +26,7 @@ pub type Batch = (SourceId, Vec<Event>);
 /// pods yet), which no capture source sent.
 pub const SESSION: SourceId = SourceId::MAX;
 
-/// The Kubernetes pod a source captures.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PodRef {
-    pub namespace: String,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<String>,
-    /// The owning workload, such as `deployment/api`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workload: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ip: Option<IpAddr>,
-    /// The pod shares the node network namespace: its traffic mixes with the
-    /// node's and the other host-network pods'.
-    #[serde(default)]
-    pub host_network: bool,
-}
+pub use crate::event::PodRef;
 
 /// Which processes a source keeps.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,10 +265,7 @@ impl Store {
                 proto: f.key.proto,
                 local: f.key.local.ip,
                 remote: (f.direction == Direction::Egress).then_some(f.key.remote.ip),
-                port: match f.direction {
-                    Direction::Egress => f.key.remote.port,
-                    Direction::Ingress => f.key.local.port,
-                },
+                port: f.server().port,
                 host: row.host.clone(),
                 via: row.via,
                 pid: row.pid,
@@ -379,17 +360,19 @@ impl Store {
             Event::Dns(record) => self.apply_dns(source, record),
             Event::Owner(owner) => self.apply_owner(source, owner),
             Event::Proc(info) => {
-                let pid = info.pid;
-                let identity = (info.name.clone(), info.cmd.clone());
+                let key = (source, info.pid);
                 // Another program under a known pid is a reused pid: judge it
                 // again. The same program reported again (re-parented after
                 // its parent exited) keeps its answer, as do other positive
                 // answers.
+                let reused = self
+                    .procs
+                    .get(&key)
+                    .is_some_and(|old| old.name != info.name || old.cmd != info.cmd);
+                self.procs.insert(key, info);
                 let cache = self.in_scope.get_mut();
-                if let Some(old) = self.procs.insert((source, pid), info)
-                    && (old.name, old.cmd) != identity
-                {
-                    cache.remove(&(source, pid));
+                if reused {
+                    cache.remove(&key);
                 }
                 cache.retain(|_, in_scope| *in_scope);
             }
@@ -675,10 +658,7 @@ impl Store {
                 (_, Direction::Egress) => GroupName::Ip(flow.key.remote.ip),
                 (_, Direction::Ingress) => GroupName::Any,
             };
-            let port = match flow.direction {
-                Direction::Egress => flow.key.remote.port,
-                Direction::Ingress => flow.key.local.port,
-            };
+            let port = flow.server().port;
             let key = GroupKey {
                 direction: flow.direction,
                 name,
@@ -921,15 +901,12 @@ pub struct Destination {
 }
 
 impl Destination {
-    fn new(key: &GroupKey, row: &Row, at: Ts) -> Self {
+    /// A destination with no attempts yet.
+    fn empty(key: &GroupKey, via: Via, at: Ts) -> Self {
         Self {
             direction: key.direction,
             name: key.name.to_string(),
-            host: row
-                .host
-                .as_deref()
-                .filter(|_| key.direction == Direction::Egress)
-                .map(str::to_owned),
+            host: None,
             port: key.port,
             proto: key.proto,
             verdict: Verdict::Pending,
@@ -938,7 +915,7 @@ impl Destination {
             attempts: 0,
             ips: Vec::new(),
             peers: Vec::new(),
-            via: row.via,
+            via,
             first_seen: at,
             last_seen: at,
             tx_bytes: 0,
@@ -953,31 +930,21 @@ impl Destination {
         }
     }
 
+    fn new(key: &GroupKey, row: &Row, at: Ts) -> Self {
+        Self {
+            host: row
+                .host
+                .as_deref()
+                .filter(|_| key.direction == Direction::Egress)
+                .map(str::to_owned),
+            ..Self::empty(key, row.via, at)
+        }
+    }
+
     fn proxy(key: &GroupKey, record: &ProxyRecord) -> Self {
         Self {
-            direction: Direction::Egress,
-            name: key.name.to_string(),
             host: Some(record.host.clone()),
-            port: record.port,
-            proto: Proto::Tcp,
-            verdict: Verdict::Pending,
-            statuses: Vec::new(),
-            status: Status::Connecting,
-            attempts: 0,
-            ips: Vec::new(),
-            peers: Vec::new(),
-            via: Via::Proxy,
-            first_seen: record.ts,
-            last_seen: record.ts,
-            tx_bytes: 0,
-            rx_bytes: 0,
-            metered: false,
-            processes: Vec::new(),
-            sources: Vec::new(),
-            source_ips: Vec::new(),
-            private: true,
-            alpn: Vec::new(),
-            counts: StatusCounts::default(),
+            ..Self::empty(key, Via::Proxy, record.ts)
         }
     }
 
@@ -996,10 +963,8 @@ impl Destination {
         if self.host.is_none() && flow.direction == Direction::Egress {
             self.host = row.host.as_deref().map(str::to_owned);
         }
-        let (addr, peer) = match flow.direction {
-            Direction::Egress => (flow.key.remote.ip, None),
-            Direction::Ingress => (flow.key.local.ip, Some(flow.key.remote.ip)),
-        };
+        let addr = flow.server().ip;
+        let peer = (flow.direction == Direction::Ingress).then_some(flow.client().ip);
         if !self.ips.contains(&addr) && self.ips.len() < 64 {
             self.ips.push(addr);
         }
