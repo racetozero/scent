@@ -158,8 +158,6 @@ pub(crate) fn spawn(
         .spawn(move || {
             let raw = fd.as_raw_fd();
             let mut bufs = vec![[0u8; SNAPLEN as usize]; BATCH];
-            let mut headers =
-                MultiHeaders::<LinkAddr>::preallocate(BATCH, Some(nix::cmsg_space!(u32)));
             // What each read message carried: length, interface, packet type.
             let mut got = [(0usize, 0u32, 0u8); BATCH];
             let mut reported_drops: u32 = 0;
@@ -168,6 +166,12 @@ pub(crate) fn spawn(
             }
             loop {
                 let received = {
+                    // Fresh headers for every read: the kernel shrinks each
+                    // control length to what it wrote, and attaches the drop
+                    // count only once there are drops, so headers reused
+                    // after a read with no drops never report drops again.
+                    let mut headers =
+                        MultiHeaders::<LinkAddr>::preallocate(BATCH, Some(nix::cmsg_space!(u32)));
                     let mut iovs: Vec<[std::io::IoSliceMut; 1]> = bufs
                         .iter_mut()
                         .map(|b| [std::io::IoSliceMut::new(b)])
