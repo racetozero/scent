@@ -24,7 +24,7 @@ fn check(name: &str, ok: bool, detail: impl Into<String>, fix: Option<&str>) -> 
     }
 }
 
-pub async fn run(args: DoctorArgs, agent: bool) -> Result<i32, Failure> {
+pub async fn run(args: DoctorArgs, agent: bool) -> Result<u8, Failure> {
     let mut checks = Vec::new();
     checks.push(check(
         "platform",

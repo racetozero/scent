@@ -178,13 +178,13 @@ fn install(version: &str, into: &Path) -> Result<PathBuf, Failure> {
     ))
 }
 
-pub async fn run(args: UpdateArgs, agent: bool) -> Result<i32, Failure> {
+pub async fn run(args: UpdateArgs, agent: bool) -> Result<u8, Failure> {
     tokio::task::spawn_blocking(move || update(args, agent))
         .await
         .map_err(|e| Failure::new(Code::Internal, format!("the update stopped: {e}")))?
 }
 
-fn update(args: UpdateArgs, agent: bool) -> Result<i32, Failure> {
+fn update(args: UpdateArgs, agent: bool) -> Result<u8, Failure> {
     let target = match &args.version {
         Some(version) => {
             version_key(version).ok_or_else(|| {

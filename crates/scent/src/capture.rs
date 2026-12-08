@@ -101,7 +101,7 @@ pub fn finish(
     agent: bool,
     after_tui: bool,
     mut meta: Value,
-) -> Result<i32, Failure> {
+) -> Result<u8, Failure> {
     let report = session.report(args.report.filter(args.loopback));
     if let Some(path) = session.recording() {
         meta["recording"] = json!(path.display().to_string());
@@ -125,7 +125,7 @@ fn emit(
     agent: bool,
     after_tui: bool,
     mut meta: Value,
-) -> Result<i32, Failure> {
+) -> Result<u8, Failure> {
     let code = opts.exit_code(report);
     if agent {
         meta["exit_code"] = json!(code);
@@ -240,7 +240,7 @@ fn start(session: &mut Session, id: SourceId, options: Options) -> Result<Captur
     Ok(capture)
 }
 
-pub async fn watch(args: WatchArgs, agent: bool) -> Result<i32, Failure> {
+pub async fn watch(args: WatchArgs, agent: bool) -> Result<u8, Failure> {
     let capture_args = &args.capture;
     let tui = crate::use_tui(agent, capture_args);
     let duration = duration(capture_args, agent);
@@ -310,7 +310,7 @@ fn upstream_proxy() -> Option<scent_capture::proxy::Upstream> {
     proxy_variable().and_then(|v| scent_capture::proxy::Upstream::parse(&v))
 }
 
-pub async fn run(args: RunArgs, agent: bool) -> Result<i32, Failure> {
+pub async fn run(args: RunArgs, agent: bool) -> Result<u8, Failure> {
     let capture_args = &args.capture;
     let target = format!("run {}", shell_join(&args.command));
     let tui = args.tui && !agent && std::io::stdout().is_terminal();
@@ -583,7 +583,7 @@ impl scent_tui::Feed for Replay {
     }
 }
 
-pub async fn report(args: ReportArgs, agent: bool) -> Result<i32, Failure> {
+pub async fn report(args: ReportArgs, agent: bool) -> Result<u8, Failure> {
     let (store, target, ended) = Session::load(&args.recording)?;
     let filter = args.report.filter(true);
     let k8s = store.sources.iter().any(|s| s.pod.is_some());

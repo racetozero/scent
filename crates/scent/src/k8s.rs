@@ -328,7 +328,7 @@ fn name_of(value: impl ValueEnum) -> String {
         .unwrap_or_default()
 }
 
-pub async fn run(args: K8sArgs, agent: bool) -> Result<i32, Failure> {
+pub async fn run(args: K8sArgs, agent: bool) -> Result<u8, Failure> {
     if args.capture.interface.is_some() {
         return Err(Failure::new(
             Code::Invalid,

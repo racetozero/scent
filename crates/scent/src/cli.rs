@@ -229,7 +229,7 @@ impl ReportOpts {
     }
 
     /// 0, or [`EXIT_BLOCKED`] with --fail-on-blocked when something is blocked.
-    pub fn exit_code(&self, report: &scent_core::report::Report) -> i32 {
+    pub fn exit_code(&self, report: &scent_core::report::Report) -> u8 {
         let blocked = report.summary.blocked + report.summary.partial;
         if self.fail_on_blocked && blocked > 0 {
             EXIT_BLOCKED
@@ -241,7 +241,7 @@ impl ReportOpts {
 
 /// The exit code of a capture or report that found blocked destinations
 /// (--fail-on-blocked).
-pub const EXIT_BLOCKED: i32 = 10;
+pub const EXIT_BLOCKED: u8 = 10;
 
 /// Options shared by every command that captures.
 #[derive(Args, Debug, Clone, Default)]

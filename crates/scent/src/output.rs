@@ -33,7 +33,7 @@ pub enum Code {
 }
 
 impl Code {
-    pub fn exit(self) -> i32 {
+    pub fn exit(self) -> u8 {
         match self {
             Code::Internal => 1,
             Code::Permission => 2,

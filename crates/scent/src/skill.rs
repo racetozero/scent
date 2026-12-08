@@ -47,7 +47,7 @@ fn install(dir: &Path) -> Result<Vec<String>, Failure> {
     Ok(written)
 }
 
-pub fn run(args: crate::cli::SkillArgs, agent: bool) -> Result<i32, Failure> {
+pub fn run(args: crate::cli::SkillArgs, agent: bool) -> Result<u8, Failure> {
     if args.list {
         if agent {
             let list: Vec<_> = SKILLS

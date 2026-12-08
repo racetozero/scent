@@ -35,7 +35,7 @@ fn emit(out: &mut impl Write, events: &[Event]) -> bool {
     out.flush().is_ok()
 }
 
-pub async fn run(args: ProbeArgs) -> Result<i32, Failure> {
+pub async fn run(args: ProbeArgs) -> Result<u8, Failure> {
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
     // A probe never attached exits on its own (scent-k8s START_DEADLINE).
     match tokio::time::timeout(Duration::from_secs(300), stdin.next_line()).await {
