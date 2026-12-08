@@ -8,6 +8,9 @@
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success)](https://github.com/rust-secure-code/safety-dance)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
+<img width="1822" height="1185" alt="image" src="https://github.com/user-attachments/assets/e2114ed5-533a-4796-b035-f4ef3d8d5c23" />
+
+
 Find every host and port that a program, a pod, or a whole workload needs,
 including the ones your firewall silently drops, and hand your network team
 an allowlist they can apply.
