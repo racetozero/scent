@@ -30,7 +30,9 @@ ROOT = Path(__file__).resolve().parent.parent
 FORMATS = ('table', 'markdown', 'csv', 'json', 'ndjson', 'list')
 
 
-def run(command: list[str], environment: dict[str, str], **kwargs) -> subprocess.CompletedProcess:
+def run(
+    command: list[str], environment: dict[str, str], **kwargs: object
+) -> subprocess.CompletedProcess[str]:
     print(f'> {" ".join(command)}', flush=True)
     return subprocess.run(command, cwd=ROOT, env=environment, check=True, **kwargs)
 
@@ -95,7 +97,7 @@ def traffic(rounds: int) -> None:
     closed_port = closed.getsockname()[1]
     closed.close()
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    held = []
+    held: list[socket.socket] = []
     for number in range(rounds):
         host = f'service-{number % 40}.pgo.example'
         for payload in (
@@ -141,32 +143,36 @@ def train(scent: Path, profiles: Path, packets: bool) -> None:
         ):
             for _ in range(3):
                 run([str(scent), *arguments], environment, stdout=subprocess.DEVNULL)
-        # doctor exits non-zero when something is missing (here: Kubernetes).
+        # doctor exits non-zero when it finds packet capture unavailable.
         subprocess.run([str(scent), 'doctor', '--agent'], env=environment, stdout=subprocess.DEVNULL)
 
         recording = work / 'capture.ndjson'
-        capture = [
-            str(scent), 'run', '--agent', '--loopback', '-d', '60s',
-            '--', sys.executable, str(Path(__file__).resolve()), 'traffic', '--rounds', '300',
-        ]
+        traffic = ['--', sys.executable, str(Path(__file__).resolve()), 'traffic', '--rounds', '300']
+        capture = [str(scent), 'run', '--agent', '--loopback', '-d', '60s']
         # sudo resets the environment; pass the profile path on.
-        privileged = ['sudo', '-n', 'env', f'LLVM_PROFILE_FILE={environment["LLVM_PROFILE_FILE"]}',
-                      f'KUBECONFIG={environment["KUBECONFIG"]}', *capture]
+        sudo = ['sudo', '-n', 'env', f'LLVM_PROFILE_FILE={environment["LLVM_PROFILE_FILE"]}',
+                f'KUBECONFIG={environment["KUBECONFIG"]}']
+        # (command, under sudo). Socket tables attribute every held connection,
+        # so the last, saved recording has rows to report.
+        workloads: list[tuple[list[str], bool]] = [(sudo + capture + traffic, True)] * 2 if packets else []
+        workloads.append((capture + ['--save', str(recording)] + traffic, False))
         # Capture and report runs warn instead of failing: a release should not
         # stop over training, and the startup profiles alone still build.
-        workloads = [privileged] * 2 if packets else []
-        # Socket tables attribute every held connection, so this recording has rows to report.
-        workloads.append(capture[:4] + ['--save', str(recording)] + capture[4:])
-        for command in workloads:
+        for command, privileged in workloads:
             try:
                 result = run(command, environment, capture_output=True, text=True)
+            except subprocess.CalledProcessError as error:
+                print(f'::warning::PGO capture workload failed: {error} {error.stderr}', flush=True)
+                continue
+            try:
                 data = json.loads(result.stdout)['data']
                 seen = sum(source['packets'] for source in data['meta']['sources'])
-                print(f'  {data["summary"]["flows"]} flows, {len(data["destinations"])} destinations, {seen} packets', flush=True)
-                if command is privileged and seen == 0:
-                    print(f'::warning::PGO capture under sudo saw no packets: {data["meta"].get("warnings")}', flush=True)
-            except (subprocess.CalledProcessError, ValueError, KeyError) as error:
-                print(f'::warning::PGO capture workload failed: {error} {getattr(error, "stderr", "")}', flush=True)
+            except (ValueError, KeyError) as error:
+                print(f'::warning::PGO capture wrote no envelope: {error}', flush=True)
+                continue
+            print(f'  {data["summary"]["flows"]} flows, {len(data["destinations"])} destinations, {seen} packets', flush=True)
+            if privileged and seen == 0:
+                print(f'::warning::PGO capture under sudo saw no packets: {data["meta"].get("warnings")}', flush=True)
         for format in FORMATS:
             for _ in range(3):
                 try:

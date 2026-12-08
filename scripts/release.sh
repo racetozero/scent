@@ -91,6 +91,7 @@ run_checks() {
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets --all-features -- -D warnings
   cargo nextest run --workspace --all-targets
+  cargo test --workspace --doc
 
   dist build --allow-dirty --tag="$tag" --target="$target"
 

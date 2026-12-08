@@ -336,6 +336,19 @@ impl Session {
             })?;
             match parsed {
                 Line::Header(h) => {
+                    if h.version != event::WIRE_VERSION {
+                        return Err(Failure::new(
+                            Code::Invalid,
+                            format!(
+                                "{} was recorded by scent {} (event format {}); this scent reads format {}",
+                                path.display(),
+                                h.scent,
+                                h.version,
+                                event::WIRE_VERSION
+                            ),
+                        )
+                        .fix(format!("Render it with scent {}.", h.scent)));
+                    }
                     store.started = h.started;
                     target = h.target;
                 }

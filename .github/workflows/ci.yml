@@ -41,14 +41,20 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo nextest run --workspace --profile ci
+        run: |
+          cargo nextest run --workspace --all-targets --profile ci
+          cargo test --workspace --doc
       - name: Agent envelope for a bad flag
         shell: bash
         run: |
           cargo build -p scent
-          out="$(target/debug/scent --agent watch --no-such-flag || true)"
-          echo "$out"
-          [[ "$out" == *'"ok":false'* ]]
+          check() {
+            out="$(target/debug/scent "$@" || true)"
+            echo "$out"
+            [[ "$out" == *'"ok":false'* && "$out" == *'"command":"watch"'* ]]
+          }
+          check --agent watch --no-such-flag
+          check watch --no-such-flag --agent
 
   # Packet capture for real against a peer container that accepts, refuses,
   # rejects and drops, under sudo on a Linux runner.

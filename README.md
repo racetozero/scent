@@ -268,9 +268,11 @@ scent skill --install ~/.claude/skills
 | Windows  | Npcap (build with `--features npcap`)                     | TCP table with process IDs, names from the DNS client cache   |
 | Any      |                                                          | `scent run --proxy`: a logging HTTP proxy, names from `CONNECT` |
 
-Packets give host names (DNS, TLS server names including QUIC, HTTP hosts),
-refusals, ICMP rejections, resets after the TLS handshake, and the kernel's
-drop count. A separate thread maps each new connection to its process within
+Every path tracks IPv4 and IPv6 alike: IPv6 extension headers, ICMPv6
+rejections, AAAA answers, and dual-stack sockets that report IPv4 peers as
+`::ffff:a.b.c.d`. Packets give host names (DNS, TLS server names including
+QUIC, HTTP hosts), refusals, ICMP rejections, resets after the TLS
+handshake, and the kernel's drop count. A separate thread maps each new connection to its process within
 milliseconds. When an attempt ends before scent can read its process, it
 stays in the report as **unattributed** instead of disappearing.
 

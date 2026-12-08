@@ -912,6 +912,18 @@ impl Cluster {
                         ),
                     ));
                 }
+                Ok(Event::Hello(info)) if info.wire != scent_core::event::WIRE_VERSION => {
+                    return Err(Error::new(
+                        Kind::Probe,
+                        format!(
+                            "the probe in pod {pod_name} is scent {} (event format {}); this scent reads format {}",
+                            info.version,
+                            info.wire,
+                            scent_core::event::WIRE_VERSION
+                        ),
+                    )
+                    .fix("Use a probe image of the same scent version (--image)."));
+                }
                 Ok(hello @ Event::Hello(_)) => hello,
                 _ => {
                     return Err(Error::new(
