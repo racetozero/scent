@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fixed: on Linux, a connection between two local ends (127.0.0.1 to a local server, or a lookup to systemd-resolved at 127.0.0.53) showed only as the server's ingress, so the client's egress and failed lookups to a local resolver were missing. Both sides are now reported, each with its own process. IPv6 is covered by tests end to end.
+- Fixed: on busy Linux hosts, short connections (a refusal, a quick HTTPS request) were often unattributed: reading every process's sockets took longer than the connection lived. The likely owners are read first, and the full scan resumes in 5 ms steps.
+- Fixed: the Windows x64 release had no PGO profile (`std::process::exit` skips the exit handlers that write it).
+- Fixed: `scent k8s`: a hung API call kept a probe starting forever; the first-probe wait cut the third node start short and printed a generic error; a pod waiting for a retry that stopped running held a `--max-pods` place; a rollout could end the command during startup; ephemeral probes ignored the capture length; `--loopback` was ignored and `--interface` silently accepted (now rejected); Ctrl-C before the first probe exited as an argument error.
+- Fixed: `scent run --proxy` lost an attempt still connecting when the command exited, and an upstream proxy holding a CONNECT had no timeout. `scent run --tui` left the command running when the UI failed, and ignored `-f`/`-o` after it; `scent report --tui` ignored `--fail-on-blocked`.
+- Fixed: `--agent` after a bad flag printed plain text, argument errors named the command `scent`, and aliases (`kube`) were named `watch`.
+- Fixed: `example.com.` and `example.com` were two destinations; a node probe for a pod without an IP used the node's addresses; pid wraparound broke the fast owner lookup and the node probe's namespace choice; the Processes view counted each client of a local server as a destination; `scent update` showed the installer's staging messages.
+- A recording or probe image with another event format fails with both versions and the fix. QUIC v1 and v2 are tested against the RFC packets.
+
 ## 0.0.1
 
 First public release.

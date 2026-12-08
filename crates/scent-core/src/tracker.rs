@@ -125,10 +125,11 @@ struct Slot {
     ifindex: [u32; 2],
     live: bool,
     dirty: bool,
-    /// Both ends are on this host: the id of the server's view of the flow
-    /// (ingress at the server end), reported beside the client's egress so
-    /// each side is scoped by its own process, as socket tables show it.
-    mirror: Option<u64>,
+    /// Both ends are on this host: the server's view of the flow (ingress at
+    /// the server end, id `flow.id + 1`) is reported beside the client's
+    /// egress, so each side is scoped by its own process, as socket tables
+    /// show it. A bool, not an id, to keep the slot small.
+    mirror: bool,
 }
 
 impl Slot {
@@ -136,10 +137,10 @@ impl Slot {
     /// between two local ends.
     fn emit(&self, out: &mut Vec<Event>) {
         out.push(Event::Flow(self.flow.clone()));
-        if let Some(id) = self.mirror {
+        if self.mirror {
             let f = &self.flow;
             out.push(Event::Flow(Flow {
-                id,
+                id: f.id + 1,
                 key: FlowKey {
                     proto: f.key.proto,
                     local: f.key.remote,
@@ -384,18 +385,25 @@ impl Tracker {
         }
     }
 
-    /// Whether the packet's source is this host's side of the flow. When both
-    /// ends are here (loopback, or the host's own address), the side that
-    /// started the flow is the local client; packets of an existing flow are
-    /// matched in either orientation, so this only orients new flows.
-    fn src_is_local(&self, src: &IpAddr, dst: &IpAddr, hint: Hint, initiator_is_src: bool) -> bool {
+    /// Whether the packet's source is this host's side of the flow, and
+    /// whether both ends are here (loopback, or the host's own address). Then
+    /// the side that started the flow is the local client; packets of an
+    /// existing flow are matched in either orientation, so this only orients
+    /// new flows.
+    fn src_is_local(
+        &self,
+        src: &IpAddr,
+        dst: &IpAddr,
+        hint: Hint,
+        initiator_is_src: bool,
+    ) -> (bool, bool) {
         // 127.0.0.53 (systemd-resolved) is never in the interface list.
         let here = |ip: &IpAddr| ip.is_loopback() || self.local.contains(ip);
         match (here(src), here(dst)) {
-            (true, false) => true,
-            (false, true) => false,
-            (true, true) => initiator_is_src,
-            (false, false) => hint != Hint::Incoming,
+            (true, false) => (true, false),
+            (false, true) => (false, false),
+            (true, true) => (initiator_is_src, true),
+            (false, false) => (hint != Hint::Incoming, false),
         }
     }
 
@@ -410,14 +418,17 @@ impl Tracker {
         dst: Endpoint,
         (initiator_is_src, inferred): (bool, bool),
     ) -> Option<(u32, bool)> {
-        let src_local = self.src_is_local(&src.ip, &dst.ip, meta.hint, initiator_is_src);
+        let (src_local, both_local) =
+            self.src_is_local(&src.ip, &dst.ip, meta.hint, initiator_is_src);
         let (local, remote) = if src_local { (src, dst) } else { (dst, src) };
         let key = FlowKey {
             proto,
             local,
             remote,
         };
-        if let Some((slot, from_local)) = self.lookup(proto, src, dst) {
+        // The oriented key first: replies hit on the first lookup.
+        if let Some((slot, direct)) = self.lookup(proto, local, remote) {
+            let from_local = direct == src_local;
             // One interface per direction: a copy of the same packet on a
             // bridge or veth is dropped, a reply on another interface is not.
             let seen = &mut self.slots[slot as usize].ifindex[usize::from(from_local)];
@@ -459,12 +470,12 @@ impl Tracker {
         if flow.pid.is_none() {
             self.new_locals.push((proto, local, remote));
         }
-        let here = |ip: &IpAddr| ip.is_loopback() || self.local.contains(ip);
-        let mirror = (direction == Direction::Egress && here(&remote.ip)).then(|| {
-            self.new_locals.push((proto, remote, local));
+        let mirror = both_local && direction == Direction::Egress;
+        if mirror {
+            // Its id is the next one (see `Slot::mirror`).
             self.next_id += 1;
-            self.next_id - 1
-        });
+            self.new_locals.push((proto, remote, local));
+        }
         let timeout = self.cfg.answer_timeout(proto);
         let mut slot = Slot {
             flow,
