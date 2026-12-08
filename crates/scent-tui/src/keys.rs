@@ -3,6 +3,8 @@
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
+use crate::app::View;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Quit,
@@ -199,8 +201,11 @@ pub const BINDINGS: &[Binding] = &[
 ];
 
 pub fn lookup(code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
-    if let KeyCode::Char(c @ '1'..='5') = code {
-        return Some(Action::View(usize::from(c as u8 - b'1')));
+    if let KeyCode::Char(c) = code
+        && let Some(n) = c.to_digit(10)
+        && (1..=View::ALL.len() as u32).contains(&n)
+    {
+        return Some(Action::View(n as usize - 1));
     }
     let modifiers = modifiers & !KeyModifiers::SHIFT;
     BINDINGS

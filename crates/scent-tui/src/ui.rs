@@ -880,8 +880,9 @@ fn draw_help(frame: &mut Frame, area: Rect) {
             Span::styled(text.to_owned(), fg(TEXT)),
         ])
     };
+    let views = format!("1-{}", View::ALL.len());
     let mut entries: Vec<Line> = vec![
-        entry("1-5", "Jump to a view"),
+        entry(&views, "Jump to a view"),
         entry("Esc", "Clear the filter, or close details"),
     ];
     entries.extend(BINDINGS.iter().map(|b| entry(b.label, b.long)));

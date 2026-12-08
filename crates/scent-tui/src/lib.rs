@@ -72,11 +72,18 @@ impl Drop for Mouse {
 }
 
 /// Run the UI until the user quits (or the duration passes).
-pub async fn run<F: Feed>(feed: &mut F, config: Config) -> io::Result<()> {
+/// Run the UI until the person quits, the duration ends, or `quit` resolves
+/// (the caller's signals: `kill` or a closed terminal leave the screen
+/// cleanly, like `q`).
+pub async fn run<F: Feed>(
+    feed: &mut F,
+    config: Config,
+    quit: impl Future<Output = ()>,
+) -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let result = match Mouse::on() {
         Ok(mouse) => {
-            let result = event_loop(&mut terminal, feed, config).await;
+            let result = event_loop(&mut terminal, feed, config, quit).await;
             drop(mouse);
             result
         }
@@ -110,6 +117,7 @@ async fn event_loop<F: Feed>(
     terminal: &mut ratatui::DefaultTerminal,
     feed: &mut F,
     mut config: Config,
+    quit: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let mut app = App::new(
         config.target.clone(),
@@ -123,28 +131,7 @@ async fn event_loop<F: Feed>(
         .as_ref()
         .map(|s| s.borrow().clone())
         .unwrap_or_default();
-    // `kill` or a closed terminal: leave the screen cleanly, like `q`.
-    let quit_signal = async {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            match (
-                signal(SignalKind::terminate()),
-                signal(SignalKind::hangup()),
-            ) {
-                (Ok(mut term), Ok(mut hup)) => {
-                    tokio::select! {
-                        _ = term.recv() => {}
-                        _ = hup.recv() => {}
-                    }
-                }
-                _ => std::future::pending().await,
-            }
-        }
-        #[cfg(not(unix))]
-        std::future::pending::<()>().await
-    };
-    tokio::pin!(quit_signal);
+    tokio::pin!(quit);
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(150));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -174,7 +161,7 @@ async fn event_loop<F: Feed>(
             return Ok(());
         }
         tokio::select! {
-            _ = &mut quit_signal => return Ok(()),
+            () = &mut quit => return Ok(()),
             _ = ticker.tick() => redraw = true,
             batch = feed.receiver().recv(), if open => match batch {
                 Some(batch) => {

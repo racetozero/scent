@@ -73,10 +73,12 @@ pub async fn run_tui(
         replay: false,
         status,
     };
-    scent_tui::run(session, config).await.map_err(|e| {
-        Failure::new(Code::Internal, format!("the terminal UI failed: {e}"))
-            .fix("Run again with --no-tui to print a report instead.")
-    })
+    scent_tui::run(session, config, crate::session::interrupted())
+        .await
+        .map_err(|e| {
+            Failure::new(Code::Internal, format!("the terminal UI failed: {e}"))
+                .fix("Run again with --no-tui to print a report instead.")
+        })
 }
 
 /// Stop the capture threads while still draining their last batches.
@@ -602,7 +604,7 @@ pub async fn report(args: ReportArgs, agent: bool) -> Result<u8, Failure> {
             replay: true,
             status: None,
         };
-        scent_tui::run(&mut replay, config)
+        scent_tui::run(&mut replay, config, crate::session::interrupted())
             .await
             .map_err(|e| Failure::new(Code::Internal, format!("the terminal UI failed: {e}")))?;
     }

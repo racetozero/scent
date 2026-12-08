@@ -212,7 +212,11 @@ fn matches_filter(row: &Row, needle: &str) -> bool {
 fn cell_order(a: Option<&CellText>, b: Option<&CellText>) -> std::cmp::Ordering {
     match (a, b) {
         (Some(CellText { key: Some(x), .. }), Some(CellText { key: Some(y), .. })) => x.cmp(y),
-        (Some(a), Some(b)) => a.text.to_lowercase().cmp(&b.text.to_lowercase()),
+        (Some(a), Some(b)) => a
+            .text
+            .chars()
+            .flat_map(char::to_lowercase)
+            .cmp(b.text.chars().flat_map(char::to_lowercase)),
         _ => std::cmp::Ordering::Equal,
     }
 }
@@ -281,12 +285,12 @@ pub struct App {
     pub mode: Mode,
     /// The column each view is sorted by; `None` is the view's own order
     /// (destinations: blocked first).
-    pub sort: [Option<usize>; 5],
-    pub reverse: [bool; 5],
-    pub selected: [usize; 5],
+    pub sort: [Option<usize>; View::ALL.len()],
+    pub reverse: [bool; View::ALL.len()],
+    pub selected: [usize; View::ALL.len()],
     /// The first row on screen, per view.
-    pub offset: [usize; 5],
-    selected_key: [Option<String>; 5],
+    pub offset: [usize; View::ALL.len()],
+    selected_key: [Option<String>; View::ALL.len()],
     pub details: bool,
     /// The first line of the details pane on screen.
     pub detail_scroll: u16,
@@ -377,10 +381,10 @@ impl App {
             loopback: filter.loopback,
             filter: String::new(),
             mode: Mode::Normal,
-            sort: [None; 5],
-            reverse: [false; 5],
-            selected: [0; 5],
-            offset: [0; 5],
+            sort: [None; View::ALL.len()],
+            reverse: [false; View::ALL.len()],
+            selected: [0; View::ALL.len()],
+            offset: [0; View::ALL.len()],
             selected_key: Default::default(),
             details: true,
             detail_scroll: 0,
@@ -492,8 +496,15 @@ impl App {
             };
             self.rate = (tx, rx, Instant::now(), rate(tx, tx0), rate(rx, rx0));
         }
-        let processes = self.process_rows(store, &visible);
-        counts.processes = processes.len();
+        // Only the Processes view needs its rows; the tab needs the count.
+        let processes = if self.view == View::Processes {
+            let rows = self.process_rows(store, &visible);
+            counts.processes = rows.len();
+            rows
+        } else {
+            counts.processes = self.process_keys(store, &visible).len();
+            Vec::new()
+        };
         let rows = match self.view {
             // The store already orders destinations: blocked first.
             View::Destinations => grouped
@@ -606,13 +617,16 @@ impl App {
             }
         };
         let mut rows = rows;
+        // Flows are filtered before their cut; the others before the sort.
+        if self.view != View::Flows {
+            rows.retain(|r| matches_filter(r, &needle));
+        }
         if let Some(col) = self.sort[self.view.index()] {
             rows.sort_by(|a, b| cell_order(a.cells.get(col), b.cells.get(col)));
         }
         if self.reverse[self.view.index()] {
             rows.reverse();
         }
-        rows.retain(|r| matches_filter(r, &needle));
         self.counts = counts;
         self.rows = rows;
         // Keep the selection on the same row when rows move.
@@ -624,6 +638,28 @@ impl App {
         }
         self.selected[v] = self.selected[v].min(self.rows.len().saturating_sub(1));
         self.selected_key[v] = self.rows.get(self.selected[v]).map(|r| r.key.clone());
+    }
+
+    /// A process of the Processes view: one per pod in Kubernetes, else one
+    /// per source and pid.
+    fn process_key(&self, row: &scent_core::store::Row) -> (u16, Option<u32>) {
+        if self.k8s {
+            (row.source, None)
+        } else {
+            (row.source, row.pid)
+        }
+    }
+
+    /// The processes the Processes view lists (every pod, in Kubernetes).
+    fn process_keys(&self, store: &Store, visible: &[usize]) -> HashSet<(u16, Option<u32>)> {
+        let mut keys: HashSet<_> = visible
+            .iter()
+            .map(|&i| self.process_key(&store.rows()[i]))
+            .collect();
+        if self.k8s {
+            keys.extend(store.sources.iter().map(|s| (s.id, None)));
+        }
+        keys
     }
 
     fn process_rows(&self, store: &Store, visible: &[usize]) -> Vec<Row> {
@@ -639,12 +675,7 @@ impl App {
         let mut groups: HashMap<(u16, Option<u32>), Agg> = HashMap::new();
         for &i in visible {
             let row = &store.rows()[i];
-            let key = if self.k8s {
-                (row.source, None)
-            } else {
-                (row.source, row.pid)
-            };
-            let agg = groups.entry(key).or_default();
+            let agg = groups.entry(self.process_key(row)).or_default();
             agg.flows += 1;
             // A server's clients are one service, not one destination each.
             let server = row.flow.server();
