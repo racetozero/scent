@@ -12,6 +12,8 @@
 pub mod addr;
 pub mod dns;
 pub mod event;
+#[cfg(test)]
+mod golden;
 pub mod http;
 pub mod parse;
 pub mod quic;

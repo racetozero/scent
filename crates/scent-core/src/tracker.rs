@@ -752,26 +752,38 @@ impl Tracker {
         }
         if now >= self.dns_swept + SECOND {
             self.dns_swept = now;
-            let timeout = DNS_TIMEOUT;
-            let events = &mut self.events;
-            self.dns_pending.retain(|&(client, server, _), pending| {
-                if pending.ts + timeout > now {
+            let mut expired = Vec::new();
+            self.dns_pending.retain(|&key, pending| {
+                if pending.ts.saturating_add(DNS_TIMEOUT) > now {
                     return true;
                 }
-                events.push(Event::Dns(DnsRecord {
-                    ts: pending.ts,
-                    name: std::mem::take(&mut pending.name),
-                    qtype: pending.qtype,
-                    answered: false,
-                    rcode: 0,
-                    ips: Vec::new(),
-                    cnames: Vec::new(),
-                    ttl: 0,
-                    client,
-                    server,
-                }));
+                expired.push((
+                    pending.ts,
+                    key,
+                    std::mem::take(&mut pending.name),
+                    pending.qtype,
+                ));
                 false
             });
+            // The map iterates in hash-seed order; the records go out in the
+            // order the questions were asked, so every run reports the same.
+            expired.sort_unstable_by_key(|&(ts, key, ..)| (ts, key));
+            self.events.extend(expired.into_iter().map(
+                |(ts, (client, server, _), name, qtype)| {
+                    Event::Dns(DnsRecord {
+                        ts,
+                        name,
+                        qtype,
+                        answered: false,
+                        rcode: 0,
+                        ips: Vec::new(),
+                        cnames: Vec::new(),
+                        ttl: 0,
+                        client,
+                        server,
+                    })
+                },
+            ));
         }
         // DNS records first, so the store knows a name before the flows to it.
         out.reserve(self.dirty.len() + self.events.len() + 1);

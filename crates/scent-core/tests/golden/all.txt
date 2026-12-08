@@ -1,0 +1,29 @@
+scent · golden trace · 90.0s · afpacket · 26 destinations: 10 blocked, 3 partial, 13 allowed
+RESULT       DESTINATION           PORT      STATUS                ADDRESSES              PROCESS  VIA
+✘ blocked    192.0.2.10            5000/udp  no reply              192.0.2.10             local    ip
+✘ blocked    192.0.2.11            5001/udp  refused               192.0.2.11             local    ip
+✘ blocked    192.0.2.99            9000/tcp  unreachable           192.0.2.99             local    ip
+✘ blocked    198.51.100.7          8443/tcp  no reply              198.51.100.7           local    ip
+✘ blocked    203.0.113.25          22/tcp    rejected              203.0.113.25           local    ip
+✘ blocked    203.0.113.25          25/tcp    refused               203.0.113.25           local    ip
+✘ blocked    203.0.113.25          81/tcp    no reply, refused     203.0.113.25           local    ip
+✘ blocked    2606:2800:220:1::248  22/tcp    rejected              2606:2800:220:1::248   local    ip
+✘ blocked    2606:2800:220:1::248  25/tcp    refused               2606:2800:220:1::248   local    ip
+✘ blocked    blocked.example       443/tcp   reset                 104.16.0.1             local    sni
+◐ partial    10.0.0.53             53/udp    open ×5, no reply ×3  10.0.0.53              local    ip
+◐ partial    203.0.113.25          82/tcp    open, refused         203.0.113.25           local    ip
+◐ partial    pool.example.com      443/tcp   open, no reply        198.18.0.1 198.18.0.2  local    dns
+✔ allowed    10.0.0.53             53/tcp    open                  10.0.0.53              local    ip
+✔ allowed    140.82.114.4          443/tcp   open                  140.82.114.4           local    ip
+✔ allowed    162.159.200.1         123/udp   open                  162.159.200.1          local    ip
+✔ allowed    203.0.113.25          587/tcp   open                  203.0.113.25           local    ip
+✔ allowed    2606:2800:220:1::248  443/tcp   open                  2606:2800:220:1::248   local    ip
+✔ allowed    34.117.59.81          443/tcp   open                  34.117.59.81           local    ip
+✔ allowed    api.example.com       80/tcp    open                  93.184.216.40          local    http
+✔ allowed    example.com           443/tcp   closed                93.184.216.34          curl     sni
+✔ allowed    example.com           443/udp   open                  142.250.80.46          local    sni
+✔ allowed    fast.example.org      443/tcp   open                  151.101.1.69           local    sni
+✔ allowed    late.example.io       443/tcp   open                  185.199.108.153        local    dns
+✔ allowed    tcp.example.com       8443/tcp  open                  93.184.216.50          local    dns
+✔ allowed    www.example.net       443/tcp   open                  151.101.65.140         local    dns
+✔ allowed ←  inbound 203.0.113.9   8080/tcp  open                  10.0.0.2               local    ip

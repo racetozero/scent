@@ -1,0 +1,985 @@
+{
+  "meta": {
+    "tool": "scent",
+    "version": "VERSION",
+    "target": "golden trace",
+    "started_at": "2025-12-06T05:46:40Z",
+    "ended_at": "2025-12-06T05:48:10Z",
+    "duration_secs": 90.001,
+    "sources": [
+      {
+        "label": "local",
+        "backend": "afpacket",
+        "privileged": true,
+        "host": "golden",
+        "os": "linux",
+        "addresses": [
+          "10.0.0.2"
+        ],
+        "packets": 90,
+        "drops": 0
+      }
+    ],
+    "warnings": []
+  },
+  "summary": {
+    "destinations": 3,
+    "allowed": 2,
+    "blocked": 1,
+    "partial": 0,
+    "pending": 0,
+    "unknown": 0,
+    "unattributed": 22,
+    "ingress": 0,
+    "flows": 35
+  },
+  "destinations": [
+    {
+      "direction": "egress",
+      "name": "198.51.100.7",
+      "port": 8443,
+      "proto": "tcp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "no_reply",
+          1
+        ]
+      ],
+      "status": "no_reply",
+      "attempts": 1,
+      "ips": [
+        "198.51.100.7"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000300000,
+      "last_seen": 1765000003300000,
+      "tx_bytes": 120,
+      "rx_bytes": 0,
+      "metered": true,
+      "processes": [
+        "curl"
+      ],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "api.example.com",
+      "host": "api.example.com",
+      "port": 80,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "93.184.216.40"
+      ],
+      "via": "http",
+      "first_seen": 1765000000100000,
+      "last_seen": 1765000000111000,
+      "tx_bytes": 180,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [
+        "curl"
+      ],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "example.com",
+      "host": "example.com",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "closed",
+          1
+        ]
+      ],
+      "status": "closed",
+      "attempts": 1,
+      "ips": [
+        "93.184.216.34"
+      ],
+      "via": "sni",
+      "first_seen": 1765000000000000,
+      "last_seen": 1765000000910000,
+      "tx_bytes": 1779,
+      "rx_bytes": 126,
+      "metered": true,
+      "processes": [
+        "curl"
+      ],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false,
+      "alpn": [
+        "h2"
+      ]
+    }
+  ],
+  "unattributed": [
+    {
+      "direction": "egress",
+      "name": "192.0.2.10",
+      "port": 5000,
+      "proto": "udp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "no_reply",
+          1
+        ]
+      ],
+      "status": "no_reply",
+      "attempts": 1,
+      "ips": [
+        "192.0.2.10"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000960000,
+      "last_seen": 1765000000960000,
+      "tx_bytes": 34,
+      "rx_bytes": 0,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "192.0.2.11",
+      "port": 5001,
+      "proto": "udp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "refused",
+          1
+        ]
+      ],
+      "status": "refused",
+      "attempts": 1,
+      "ips": [
+        "192.0.2.11"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000970000,
+      "last_seen": 1765000000970000,
+      "tx_bytes": 34,
+      "rx_bytes": 0,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "192.0.2.99",
+      "port": 9000,
+      "proto": "tcp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "unreachable",
+          1
+        ]
+      ],
+      "status": "unreachable",
+      "attempts": 1,
+      "ips": [
+        "192.0.2.99"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000408000,
+      "last_seen": 1765000000408000,
+      "tx_bytes": 40,
+      "rx_bytes": 0,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "203.0.113.25",
+      "port": 22,
+      "proto": "tcp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "rejected",
+          1
+        ]
+      ],
+      "status": "rejected",
+      "attempts": 1,
+      "ips": [
+        "203.0.113.25"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000406000,
+      "last_seen": 1765000000406000,
+      "tx_bytes": 40,
+      "rx_bytes": 0,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "203.0.113.25",
+      "port": 81,
+      "proto": "tcp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "no_reply",
+          1
+        ],
+        [
+          "refused",
+          1
+        ]
+      ],
+      "status": "refused",
+      "attempts": 2,
+      "ips": [
+        "203.0.113.25"
+      ],
+      "via": "ip",
+      "first_seen": 1765000001300000,
+      "last_seen": 1765000001302000,
+      "tx_bytes": 80,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "2606:2800:220:1::248",
+      "port": 22,
+      "proto": "tcp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "rejected",
+          1
+        ]
+      ],
+      "status": "rejected",
+      "attempts": 1,
+      "ips": [
+        "2606:2800:220:1::248"
+      ],
+      "via": "ip",
+      "first_seen": 1765000001104000,
+      "last_seen": 1765000001104000,
+      "tx_bytes": 68,
+      "rx_bytes": 0,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "2001:db8::2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "2606:2800:220:1::248",
+      "port": 25,
+      "proto": "tcp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "refused",
+          1
+        ]
+      ],
+      "status": "refused",
+      "attempts": 1,
+      "ips": [
+        "2606:2800:220:1::248"
+      ],
+      "via": "ip",
+      "first_seen": 1765000001102000,
+      "last_seen": 1765000001103000,
+      "tx_bytes": 68,
+      "rx_bytes": 68,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "2001:db8::2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "blocked.example",
+      "host": "blocked.example",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "blocked",
+      "statuses": [
+        [
+          "reset",
+          1
+        ]
+      ],
+      "status": "reset",
+      "attempts": 1,
+      "ips": [
+        "104.16.0.1"
+      ],
+      "via": "sni",
+      "first_seen": 1765000000500000,
+      "last_seen": 1765000000503000,
+      "tx_bytes": 1703,
+      "rx_bytes": 80,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false,
+      "alpn": [
+        "h2"
+      ]
+    },
+    {
+      "direction": "egress",
+      "name": "10.0.0.53",
+      "port": 53,
+      "proto": "udp",
+      "verdict": "partial",
+      "statuses": [
+        [
+          "open",
+          5
+        ],
+        [
+          "no_reply",
+          3
+        ]
+      ],
+      "status": "no_reply",
+      "attempts": 8,
+      "ips": [
+        "10.0.0.53"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000700000,
+      "last_seen": 1765000001201000,
+      "tx_bytes": 483,
+      "rx_bytes": 397,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": true
+    },
+    {
+      "direction": "egress",
+      "name": "203.0.113.25",
+      "port": 82,
+      "proto": "tcp",
+      "verdict": "partial",
+      "statuses": [
+        [
+          "open",
+          1
+        ],
+        [
+          "refused",
+          1
+        ]
+      ],
+      "status": "refused",
+      "attempts": 2,
+      "ips": [
+        "203.0.113.25"
+      ],
+      "via": "ip",
+      "first_seen": 1765000002000000,
+      "last_seen": 1765000080001000,
+      "tx_bytes": 80,
+      "rx_bytes": 80,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "pool.example.com",
+      "host": "pool.example.com",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "partial",
+      "statuses": [
+        [
+          "open",
+          1
+        ],
+        [
+          "no_reply",
+          1
+        ]
+      ],
+      "status": "no_reply",
+      "attempts": 2,
+      "ips": [
+        "198.18.0.1",
+        "198.18.0.2"
+      ],
+      "via": "dns",
+      "first_seen": 1765000001210000,
+      "last_seen": 1765000001212000,
+      "tx_bytes": 80,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "10.0.0.53",
+      "port": 53,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "10.0.0.53"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000800000,
+      "last_seen": 1765000000803000,
+      "tx_bytes": 115,
+      "rx_bytes": 131,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": true
+    },
+    {
+      "direction": "egress",
+      "name": "140.82.114.4",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "140.82.114.4"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000650000,
+      "last_seen": 1765000000650000,
+      "tx_bytes": 0,
+      "rx_bytes": 44,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "162.159.200.1",
+      "port": 123,
+      "proto": "udp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "162.159.200.1"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000900000,
+      "last_seen": 1765000000950000,
+      "tx_bytes": 78,
+      "rx_bytes": 38,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "203.0.113.25",
+      "port": 587,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "203.0.113.25"
+      ],
+      "via": "ip",
+      "first_seen": 1765000000410000,
+      "last_seen": 1765000000412000,
+      "tx_bytes": 40,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "2606:2800:220:1::248",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "2606:2800:220:1::248"
+      ],
+      "via": "ip",
+      "first_seen": 1765000001100000,
+      "last_seen": 1765000001101000,
+      "tx_bytes": 68,
+      "rx_bytes": 68,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "2001:db8::2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "34.117.59.81",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "34.117.59.81"
+      ],
+      "via": "ip",
+      "first_seen": 1765000001500000,
+      "last_seen": 1765000001501000,
+      "tx_bytes": 40,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "example.com",
+      "host": "example.com",
+      "port": 443,
+      "proto": "udp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "142.250.80.46"
+      ],
+      "via": "sni",
+      "first_seen": 1765000001000000,
+      "last_seen": 1765000001010000,
+      "tx_bytes": 1228,
+      "rx_bytes": 42,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false,
+      "alpn": [
+        "alpn"
+      ]
+    },
+    {
+      "direction": "egress",
+      "name": "fast.example.org",
+      "host": "fast.example.org",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "151.101.1.69"
+      ],
+      "via": "sni",
+      "first_seen": 1765000000200000,
+      "last_seen": 1765000000230000,
+      "tx_bytes": 1704,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false,
+      "alpn": [
+        "h2"
+      ]
+    },
+    {
+      "direction": "egress",
+      "name": "late.example.io",
+      "host": "late.example.io",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "185.199.108.153"
+      ],
+      "via": "dns",
+      "first_seen": 1765000000740000,
+      "last_seen": 1765000000743000,
+      "tx_bytes": 40,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "tcp.example.com",
+      "host": "tcp.example.com",
+      "port": 8443,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "93.184.216.50"
+      ],
+      "via": "dns",
+      "first_seen": 1765000000810000,
+      "last_seen": 1765000000811000,
+      "tx_bytes": 40,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    },
+    {
+      "direction": "egress",
+      "name": "www.example.net",
+      "host": "www.example.net",
+      "port": 443,
+      "proto": "tcp",
+      "verdict": "allowed",
+      "statuses": [
+        [
+          "open",
+          1
+        ]
+      ],
+      "status": "open",
+      "attempts": 1,
+      "ips": [
+        "151.101.65.140"
+      ],
+      "via": "dns",
+      "first_seen": 1765000000710000,
+      "last_seen": 1765000000715000,
+      "tx_bytes": 40,
+      "rx_bytes": 40,
+      "metered": true,
+      "processes": [],
+      "sources": [
+        "local"
+      ],
+      "source_ips": [
+        "10.0.0.2"
+      ],
+      "private": false
+    }
+  ],
+  "dns": [
+    {
+      "name": "www.example.net",
+      "queries": 2,
+      "answered": 1,
+      "failed": 0,
+      "last": "ok",
+      "ips": [
+        "151.101.65.140"
+      ],
+      "cnames": [
+        "edge.cdn.example"
+      ],
+      "first_seen": 1765000000700000,
+      "last_seen": 1765000000706000
+    },
+    {
+      "name": "nope.example",
+      "queries": 1,
+      "answered": 0,
+      "failed": 1,
+      "last": "nxdomain",
+      "ips": [],
+      "cnames": [],
+      "first_seen": 1765000000720000,
+      "last_seen": 1765000000720000
+    },
+    {
+      "name": "late.example.io",
+      "queries": 1,
+      "answered": 1,
+      "failed": 0,
+      "last": "ok",
+      "ips": [
+        "185.199.108.153"
+      ],
+      "cnames": [],
+      "first_seen": 1765000000741000,
+      "last_seen": 1765000000741000
+    },
+    {
+      "name": "tcp.example.com",
+      "queries": 1,
+      "answered": 1,
+      "failed": 0,
+      "last": "ok",
+      "ips": [
+        "93.184.216.50"
+      ],
+      "cnames": [],
+      "first_seen": 1765000000802000,
+      "last_seen": 1765000000802000
+    },
+    {
+      "name": "pool.example.com",
+      "queries": 1,
+      "answered": 1,
+      "failed": 0,
+      "last": "ok",
+      "ips": [
+        "198.18.0.1",
+        "198.18.0.2"
+      ],
+      "cnames": [],
+      "first_seen": 1765000001200000,
+      "last_seen": 1765000001200000
+    },
+    {
+      "name": "lost-a.example",
+      "queries": 1,
+      "answered": 0,
+      "failed": 1,
+      "last": "timeout",
+      "ips": [],
+      "cnames": [],
+      "first_seen": 1765000000730000,
+      "last_seen": 1765000000730000
+    },
+    {
+      "name": "lost-b.example",
+      "queries": 1,
+      "answered": 0,
+      "failed": 1,
+      "last": "timeout",
+      "ips": [],
+      "cnames": [],
+      "first_seen": 1765000000731000,
+      "last_seen": 1765000000731000
+    },
+    {
+      "name": "lost-c.example",
+      "queries": 1,
+      "answered": 0,
+      "failed": 1,
+      "last": "timeout",
+      "ips": [],
+      "cnames": [],
+      "first_seen": 1765000000732000,
+      "last_seen": 1765000000732000
+    }
+  ]
+}
