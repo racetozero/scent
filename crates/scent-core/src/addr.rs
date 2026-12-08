@@ -23,10 +23,33 @@ pub fn canonical(ip: std::net::IpAddr) -> std::net::IpAddr {
 /// requests, OS DNS caches): lowercase, without the trailing root dot, so
 /// `Example.COM.` and `example.com` group as one destination. `None` for
 /// anything that is not printable ASCII of at most 253 bytes.
+///
+/// Every trailing dot goes, not only one: `example.com..` once became
+/// `example.com.`, a destination apart from `example.com`, and `..` became
+/// the name `.` (found by `fuzz/fuzz_targets/names.rs`).
 pub fn host_name(raw: &[u8]) -> Option<String> {
-    let raw = raw.strip_suffix(b".").unwrap_or(raw);
+    let end = raw.iter().rposition(|&b| b != b'.').map_or(0, |i| i + 1);
+    let raw = &raw[..end];
     let ok = !raw.is_empty() && raw.len() <= 253 && raw.iter().all(u8::is_ascii_graphic);
     ok.then(|| String::from_utf8_lossy(raw).to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod host_name_tests {
+    use super::host_name;
+
+    #[test]
+    fn trailing_dots_go_and_the_result_is_its_own_normal_form() {
+        assert_eq!(host_name(b"Example.COM.").as_deref(), Some("example.com"));
+        assert_eq!(host_name(b"example.com..").as_deref(), Some("example.com"));
+        assert_eq!(host_name(b".."), None);
+        assert_eq!(host_name(b"."), None);
+        for raw in [&b"a.b."[..], b"..x..", b"X", b"a b", b""] {
+            if let Some(name) = host_name(raw) {
+                assert_eq!(host_name(name.as_bytes()), Some(name.clone()), "{raw:?}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
