@@ -1,0 +1,154 @@
+// Starting probes for a workload (crates/scent/src/k8s.rs `Manager::run`).
+//
+// The manager starts a probe for each running pod, up to --max-pods. A start
+// succeeds or fails (forbidden, image pull, policy). The command waits for
+// the first probe to run; if none can, it must stop with the reason, because
+// a headless or agent run otherwise waits its full timeout and then reports
+// a generic error.
+//
+// Questions: does the waiting command always get an answer? Does every
+// healthy pod get a probe while there is room?
+
+type Pod;
+
+const MAX: Int;
+
+// The waiting command learns that every start failed only for a single pod
+// or after three failures (first version), or once every pod failed (fix).
+const ANSWER_WHEN_ALL_FAILED: Bool;
+
+// Failed starts count against --max-pods (first version), or not (fix).
+const FAILED_TAKE_ROOM: Bool;
+
+// A probe that ended on its own (its connection dropped, it was killed)
+// keeps its place (second version: the manager never noticed), or frees it
+// (fix: `Probe::ended`, checked on every rescan).
+const ENDED_TAKE_ROOM: Bool;
+
+type Probe = | Untried | Starting | Attached | Failed | Ended
+
+type First = | Waiting | Started | Error
+
+struct State {
+    healthy: Set<Pod>,
+    probe: Map<Pod, Probe>,
+    first: First,
+}
+
+impl State {
+    action init() -> State {
+        let h = one_of({ p for p: Pod }.subsets());
+        State { healthy: h, probe: { p -> Untried for p: Pod }, first: Waiting }
+    }
+
+    fn count(self, kinds: Set<Probe>) -> Int {
+        { p for p: Pod if self.probe[p] in kinds }.len()
+    }
+
+    fn room(self) -> Bool {
+        let failed = if FAILED_TAKE_ROOM { {Failed} } else { {} };
+        let ended = if ENDED_TAKE_ROOM { {Ended} } else { {} };
+        self.count({Starting, Attached} | failed | ended) < MAX
+    }
+
+    action start(self, p: Pod) -> State {
+        require self.probe[p] == Untried && self.room();
+        Self { ..self, probe: self.probe.update(p, Starting) }
+    }
+
+    action attach(self, p: Pod) -> State {
+        require self.probe[p] == Starting && p in self.healthy;
+        let first = if self.first == Waiting { Started } else { self.first };
+        Self { ..self, probe: self.probe.update(p, Attached), first }
+    }
+
+    action fail(self, p: Pod) -> State {
+        require self.probe[p] == Starting && !(p in self.healthy);
+        let s = Self { ..self, probe: self.probe.update(p, Failed) };
+        let attempts = s.count({Starting, Attached, Failed});
+        let failures = s.count({Failed});
+        let all_failed = if ANSWER_WHEN_ALL_FAILED {
+            s.count({Failed}) == { p for p: Pod }.len()
+        } else {
+            s.count({Attached}) == 0 && failures == attempts && failures >= 3
+        };
+        Self { ..s, first: if s.first == Waiting && all_failed { Error } else { s.first } }
+    }
+
+    // The probe ends on its own; nothing guarantees it ever does.
+    action end(self, p: Pod) -> State {
+        require self.probe[p] == Attached;
+        Self { ..self, probe: self.probe.update(p, Ended) }
+    }
+
+    action next(self) -> State {
+        any p: Pod { any { self.start(p), self.attach(p), self.fail(p), self.end(p) } }
+    }
+
+    fn answered(self) -> Bool {
+        self.first != Waiting
+    }
+
+    // The waiting command always gets an answer.
+    fn gets_an_answer() -> Temporal {
+        eventually(State::answered)
+    }
+
+    // Every healthy pod gets a probe, or all the room is used by running ones.
+    fn settled(self) -> Bool {
+        all p in self.healthy { self.probe[p] in {Attached, Ended} } || self.count({Attached}) >= MAX
+    }
+
+    fn healthy_pods_attach() -> Temporal {
+        always(eventually(State::settled))
+    }
+
+    fn within_limit(self) -> Bool {
+        self.count({Starting, Attached}) <= MAX
+    }
+}
+
+model fixed {
+    type Pod = {p1, p2};
+    const MAX = 1;
+    const ANSWER_WHEN_ALL_FAILED = true;
+    const FAILED_TAKE_ROOM = false;
+    const ENDED_TAKE_ROOM = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::within_limit];
+    properties = [State::gets_an_answer, State::healthy_pods_attach];
+    fairness = [
+        all p: Pod { weakly_fair(|s: State| s.start(p)) },
+        all p: Pod { weakly_fair(|s: State| s.attach(p)) },
+        all p: Pod { weakly_fair(|s: State| s.fail(p)) },
+    ];
+    deadlock = false;
+}
+
+// First version: two pods that both fail never give the command an answer.
+model no_answer {
+    ..fixed;
+    const MAX = 2;
+    const ANSWER_WHEN_ALL_FAILED = false;
+    properties = [State::gets_an_answer];
+    expect = property(State::gets_an_answer);
+}
+
+// First version: a failed pod keeps the only room, so a healthy one never
+// gets a probe.
+model failed_take_room {
+    ..fixed;
+    const FAILED_TAKE_ROOM = true;
+    properties = [State::healthy_pods_attach];
+    expect = property(State::healthy_pods_attach);
+}
+
+// Second version: an ended probe keeps the only room, so the other healthy
+// pod never gets one.
+model ended_take_room {
+    ..fixed;
+    const ENDED_TAKE_ROOM = true;
+    properties = [State::healthy_pods_attach];
+    expect = property(State::healthy_pods_attach);
+}

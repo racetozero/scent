@@ -1,0 +1,196 @@
+// The outcome of one outbound TCP connection
+// (crates/scent-core/src/tracker.rs `Tracker::on_tcp`, `status_of`).
+//
+// The flow starts with the client's SYN. After that, any packet can arrive
+// in any order, and time can pass the SYN timeout. The status is a function
+// of what was seen.
+//
+// This spec is also the oracle for the real tracker: a test in tracker.rs
+// replays random packet sequences through `Tracker` and logs the status after
+// each packet, and `spock trace` checks every log against model `trace`.
+
+type Unreach = | Port | Prohibited | Host
+
+type Status =
+    | Connecting
+    | Open
+    | Closed
+    | NoReply
+    | Refused
+    | Rejected
+    | Unreachable
+    | Reset
+
+// The answer outranks refusals and ICMP errors that come after it (the
+// fix), or not (a mutation, to show the properties can fail).
+const ANSWER_FIRST: Bool;
+
+// The SYN timeout turns a waiting attempt into `no_reply` (the code), or is
+// ignored (a mutation).
+const TIMEOUT_COUNTS: Bool;
+
+struct State {
+    synack: Bool,
+    retried: Bool,
+    client_data: Bool,
+    server_data: Bool,
+    rst_client: Bool,
+    rst_server: Bool,
+    fin_client: Bool,
+    fin_server: Bool,
+    icmp: Option<Unreach>,
+    late: Bool,
+    status: Status,
+}
+
+fn icmp_status(k: Unreach) -> Status {
+    match k {
+        Port => Refused,
+        Prohibited => Rejected,
+        Host => Unreachable,
+    }
+}
+
+impl State {
+    fn answered(self) -> Bool {
+        self.synack || self.server_data
+    }
+
+    fn unanswered_status(self) -> Status {
+        if self.rst_server {
+            Refused
+        } else {
+            match self.icmp {
+                Some(k) => icmp_status(k),
+                None => if (self.late && TIMEOUT_COUNTS) || self.retried { NoReply } else { Connecting },
+            }
+        }
+    }
+
+    fn answered_status(self) -> Status {
+        if (self.rst_server || self.fin_server) && self.client_data && !self.server_data {
+            Reset
+        } else if self.rst_server || self.rst_client || (self.fin_client && self.fin_server) {
+            Closed
+        } else {
+            Open
+        }
+    }
+
+    fn outcome(self) -> Status {
+        if ANSWER_FIRST {
+            if self.answered() { self.answered_status() } else { self.unanswered_status() }
+        } else if self.rst_server || self.icmp != None {
+            self.unanswered_status()
+        } else if self.answered() {
+            self.answered_status()
+        } else {
+            self.unanswered_status()
+        }
+    }
+
+    fn settle(self) -> State {
+        Self { ..self, status: self.outcome() }
+    }
+
+    action init() -> State {
+        State {
+            synack: false,
+            retried: false,
+            client_data: false,
+            server_data: false,
+            rst_client: false,
+            rst_server: false,
+            fin_client: false,
+            fin_server: false,
+            icmp: None,
+            late: false,
+            status: Connecting,
+        }
+    }
+
+    action syn_retry(self) -> State { Self { ..self, retried: true }.settle() }
+    action synack(self) -> State { Self { ..self, synack: true }.settle() }
+    action client_data(self) -> State { Self { ..self, client_data: true }.settle() }
+    action server_data(self) -> State { Self { ..self, server_data: true }.settle() }
+    action client_rst(self) -> State { Self { ..self, rst_client: true }.settle() }
+    action server_rst(self) -> State { Self { ..self, rst_server: true }.settle() }
+    action client_fin(self) -> State { Self { ..self, fin_client: true }.settle() }
+    action server_fin(self) -> State { Self { ..self, fin_server: true }.settle() }
+    action icmp_error(self, k: Unreach) -> State { Self { ..self, icmp: Some(k) }.settle() }
+
+    action timeout(self) -> State {
+        require !self.late;
+        Self { ..self, late: true }.settle()
+    }
+
+    action next(self) -> State {
+        any {
+            self.syn_retry(),
+            self.synack(),
+            self.client_data(),
+            self.server_data(),
+            self.client_rst(),
+            self.server_rst(),
+            self.client_fin(),
+            self.server_fin(),
+            any k: Unreach { self.icmp_error(k) },
+            self.timeout(),
+        }
+    }
+
+    // A refusal means nothing answered.
+    fn refused_means_unanswered(self) -> Bool {
+        self.status == Refused ==> !self.answered()
+    }
+
+    // Still connecting means: no answer, no retry, no timeout, no error.
+    fn connecting_means_waiting(self) -> Bool {
+        self.status == Connecting ==> !self.answered() && !self.late && !self.retried && !self.rst_server && self.icmp == None
+    }
+
+    // Once the server answered, the flow is never reported as an attempt that
+    // failed to get through. (`reset` is the one exception, by design: the
+    // server side cut the connection after the client named the server.)
+    fn answer_is_final(self, next: State) -> Bool {
+        self.answered() ==> !(next.status in {Connecting, NoReply, Refused, Rejected, Unreachable})
+    }
+}
+
+model outcomes {
+    const ANSWER_FIRST = true;
+    const TIMEOUT_COUNTS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::refused_means_unanswered, State::connecting_means_waiting];
+    step_properties = [State::answer_is_final];
+    deadlock = false;
+}
+
+// The tracker's traces are checked against this model.
+model trace {
+    ..outcomes;
+}
+
+// Mutation: a RST or an ICMP error after the answer wins. Both properties
+// that guard the answer must catch it.
+model errors_win_invariant {
+    ..outcomes;
+    const ANSWER_FIRST = false;
+    step_properties = [];
+    expect = invariant(State::refused_means_unanswered);
+}
+
+model errors_win_step {
+    ..outcomes;
+    const ANSWER_FIRST = false;
+    invariants = [State::connecting_means_waiting];
+    expect = step_property(State::answer_is_final);
+}
+
+// Mutation: the timeout is ignored, so an attempt waits as `connecting` forever.
+model timeout_ignored {
+    ..outcomes;
+    const TIMEOUT_COUNTS = false;
+    expect = invariant(State::connecting_means_waiting);
+}

@@ -1,0 +1,39 @@
+[package]
+name = "scent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["firewall", "egress", "network", "kubernetes", "allowlist"]
+categories = ["command-line-utilities", "network-programming"]
+description = "scent: find every host, IP and port a process, pod or workload reaches (or fails to reach), and hand the firewall team an allowlist"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "scent"
+path = "src/main.rs"
+
+[features]
+default = []
+npcap = ["scent-capture/npcap"]
+
+[dependencies]
+scent-core.workspace = true
+scent-capture.workspace = true
+scent-k8s.workspace = true
+scent-tui.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+# `scent update` replaces the running binary, also on Windows.
+self-replace = "1"
+
+[dev-dependencies]
+tempfile = "3"

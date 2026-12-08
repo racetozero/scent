@@ -1,0 +1,180 @@
+// Process attribution (crates/scent-capture/src/attrib.rs, `sockets::owner`,
+// crates/scent-core/src/store.rs `apply_owner`).
+//
+// The capture thread sees a new connection and asks the attribution thread
+// for its owner. That thread reads the socket table a little later and sends
+// an Owner record; the store gives the record's pid to the rows it matches.
+//
+// Linux lets several connections share one local port when their remote ends
+// differ, and a socket can close (and its 4-tuple be used again) while a
+// lookup waits. Here every connection uses the same local port.
+//
+// Question: does every pid the store shows belong to the process that owned
+// that connection?
+//
+// Timing the model assumes, from the code and the kernel:
+//   - a lookup ends (found or given up) within about 300 ms (15 tries);
+//   - the store applies an owner to rows seen within 5 s (OWNER_WINDOW);
+//   - the same 4-tuple is not used again for 60 s (TIME_WAIT).
+// So `open` only reuses a remote end once the earlier flow on it is past the
+// window, and `expire` only ends a window once its lookup is over.
+
+type Proc;
+type Remote;
+
+const MAX_EPOCH: Int;
+type Epoch = 0..MAX_EPOCH;
+
+// Attribution matches a socket by both ends (the fix), or by the local
+// endpoint only (the first design).
+const MATCH_REMOTE: Bool;
+
+// The kernel keeps a closed 4-tuple out of use (TIME_WAIT) for longer than
+// the store's owner window.
+const TIME_WAIT: Bool;
+
+// The store applies an owner only to rows inside its time window (the fix),
+// or to every row on the port that has ever existed (the first design).
+const WINDOW: Bool;
+
+struct State {
+    socket: Map<Remote, Option<Proc>>,
+    next_epoch: Map<Remote, 0..=MAX_EPOCH>,
+    // The real owner of each connection (remote end, epoch).
+    truth: Map<(Remote, Epoch), Option<Proc>>,
+    pending: Set<(Remote, Epoch)>,
+    // Connections inside the store's owner window.
+    recent: Set<(Remote, Epoch)>,
+    // What the store shows.
+    pid: Map<(Remote, Epoch), Option<Proc>>,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            socket: { r -> None for r: Remote },
+            next_epoch: { r -> 0 for r: Remote },
+            truth: { (r, e) -> None for r: Remote, e: Epoch },
+            pending: {},
+            recent: {},
+            pid: { (r, e) -> None for r: Remote, e: Epoch },
+        }
+    }
+
+    action open(self, p: Proc, r: Remote) -> State {
+        require self.socket[r] == None && self.next_epoch[r] < MAX_EPOCH;
+        require !TIME_WAIT || all f in self.recent { f.0 != r };
+        let f = (r, self.next_epoch[r]);
+        Self {
+            ..self,
+            socket: self.socket.update(r, Some(p)),
+            next_epoch: self.next_epoch.update(r, self.next_epoch[r] + 1),
+            truth: self.truth.update(f, Some(p)),
+            pending: self.pending | {f},
+            recent: self.recent | {f},
+        }
+    }
+
+    action close(self, r: Remote) -> State {
+        require self.socket[r] != None;
+        Self { ..self, socket: self.socket.update(r, None) }
+    }
+
+    // The store applies an Owner record to the rows in its window that it
+    // matches: all of them on the port, or only the one with that remote end.
+    fn apply(self, f: (Remote, Epoch), by_remote: Option<Remote>, q: Proc) -> State {
+        Self {
+            ..self,
+            pending: self.pending - {f},
+            pid: {
+                (r, e) -> (if ((r, e) in self.recent || !WINDOW) && self.truth[(r, e)] != None
+                    && (by_remote == None || by_remote == Some(r)) {
+                    Some(q)
+                } else {
+                    self.pid[(r, e)]
+                })
+                for r: Remote, e: Epoch
+            },
+        }
+    }
+
+    action attribute(self, f: (Remote, Epoch)) -> State {
+        require f in self.pending;
+        if MATCH_REMOTE {
+            require let Some(q) = self.socket[f.0];
+            self.apply(f, Some(f.0), q)
+        } else {
+            // Any socket on the local port: the code takes the first one.
+            any r: Remote {
+                require let Some(q) = self.socket[r];
+                self.apply(f, None, q)
+            }
+        }
+    }
+
+    action give_up(self, f: (Remote, Epoch)) -> State {
+        require f in self.pending;
+        Self { ..self, pending: self.pending - {f} }
+    }
+
+    action expire(self, f: (Remote, Epoch)) -> State {
+        require f in self.recent && !(f in self.pending);
+        Self { ..self, recent: self.recent - {f} }
+    }
+
+    action next(self) -> State {
+        any {
+            any p: Proc, r: Remote { self.open(p, r) },
+            any r: Remote { self.close(r) },
+            any f in self.pending { any { self.attribute(f), self.give_up(f) } },
+            any f in self.recent { self.expire(f) },
+        }
+    }
+
+    // Every pid the store shows is the connection's real owner.
+    fn right_owner(self) -> Bool {
+        all r: Remote, e: Epoch {
+            self.pid[(r, e)] == None || self.pid[(r, e)] == self.truth[(r, e)]
+        }
+    }
+}
+
+model by_both_ends {
+    type Proc = {a, b};
+    type Remote = {r1, r2};
+    const MAX_EPOCH = 2;
+    const MATCH_REMOTE = true;
+    const TIME_WAIT = true;
+    const WINDOW = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::right_owner];
+    symmetry = [Proc];
+    deadlock = false;
+}
+
+// The first design: two connections on one local port, and the owner read
+// for one is given to both.
+model by_local_port {
+    ..by_both_ends;
+    const MATCH_REMOTE = false;
+    expect = invariant(State::right_owner);
+}
+
+// Without TIME_WAIT the fix is not enough: a lookup for an old connection
+// can find the new socket on the same 4-tuple. The code relies on the kernel
+// here; this model shows the assumption is needed.
+model reuse_inside_window {
+    ..by_both_ends;
+    const TIME_WAIT = false;
+    expect = invariant(State::right_owner);
+}
+
+// The first design kept every owner forever: a later connection on the same
+// 4-tuple, opened long after the first one ended, gives its owner to the old
+// row too.
+model no_window {
+    ..by_both_ends;
+    const WINDOW = false;
+    expect = invariant(State::right_owner);
+}

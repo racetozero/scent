@@ -1,0 +1,142 @@
+// The tracker's flow table (crates/scent-core/src/tracker.rs `find`,
+// `touch`, `retire`, `flush`).
+//
+// Flows live in slots that are reused. A packet updates its flow and, if the
+// slot is not dirty yet, marks it dirty and appends the slot to the dirty
+// list. `flush` sends the current record of each slot on the list and clears
+// the marks. A new SYN on a finished 4-tuple (the port was used again)
+// retires the old flow and puts the new one in the freed slot, possibly
+// before the next flush.
+//
+// Question: does every change reach the store, exactly once per flush?
+
+type Flow;
+
+// Retiring a dirty slot sends its last record first and keeps the slot's
+// place in the queue (the fix), or drops the record and gives the new flow a
+// clean mark, so the slot is queued again (the first version).
+const SEND_ON_RETIRE: Bool;
+
+struct State {
+    // The one slot, and the flow in it.
+    slot: Option<Flow>,
+    dirty: Bool,
+    queue: Seq<Flow>,
+    // Flows that ever had the slot; the newest one holds it.
+    started: Set<Flow>,
+    // The tracker's latest change of each flow, and what the store has.
+    version: Map<Flow, 0..=2>,
+    stored: Map<Flow, 0..=2>,
+    flushed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            slot: None,
+            dirty: false,
+            queue: [],
+            started: {},
+            version: { f -> 0 for f: Flow },
+            stored: { f -> 0 for f: Flow },
+            flushed: false,
+        }
+    }
+
+    // A flow's first packet, in a free slot.
+    action start(self, f: Flow) -> State {
+        require self.slot == None && !(f in self.started);
+        Self {
+            ..self,
+            slot: Some(f),
+            started: self.started | {f},
+            version: self.version.update(f, 1),
+            dirty: true,
+            queue: self.queue.push(f),
+            flushed: false,
+        }
+    }
+
+    // Another packet of the flow in the slot.
+    action packet(self) -> State {
+        require let Some(f) = self.slot;
+        require self.version[f] < 2;
+        let queue = if self.dirty { self.queue } else { self.queue.push(f) };
+        Self { ..self, version: self.version.update(f, self.version[f] + 1), dirty: true, queue, flushed: false }
+    }
+
+    // The port is used again: retire the old flow, start `g` in its slot.
+    action reuse(self, g: Flow) -> State {
+        require let Some(f) = self.slot;
+        require !(g in self.started);
+        let keep = SEND_ON_RETIRE && self.dirty;
+        let stored = if keep { self.stored.update(f, self.version[f]) } else { self.stored };
+        let queue = if keep { self.queue } else { self.queue.push(g) };
+        Self {
+            ..self,
+            slot: Some(g),
+            started: self.started | {g},
+            version: self.version.update(g, 1),
+            stored,
+            dirty: true,
+            queue,
+            flushed: false,
+        }
+    }
+
+    // Send the record in the slot once for each time the slot is queued.
+    action flush(self) -> State {
+        require self.queue.len() > 0;
+        let stored = match self.slot {
+            Some(f) => self.stored.update(f, self.version[f]),
+            None => self.stored,
+        };
+        Self { ..self, stored, queue: [], dirty: false, flushed: true }
+    }
+
+    action next(self) -> State {
+        any {
+            any f: Flow { self.start(f) },
+            self.packet(),
+            any g: Flow { self.reuse(g) },
+            self.flush(),
+        }
+    }
+
+    // After a flush the store has every flow's latest change.
+    fn flush_delivers(self) -> Bool {
+        self.flushed ==> all f in self.started { self.stored[f] == self.version[f] }
+    }
+
+    // A slot is queued at most once per flush.
+    fn queued_once(self) -> Bool {
+        self.queue.len() <= 1
+    }
+}
+
+model send_on_retire {
+    type Flow = {f1, f2};
+    const SEND_ON_RETIRE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::flush_delivers, State::queued_once];
+    deadlock = false;
+}
+
+// The first version: the refused flow's last record is lost when its port is
+// used again before the flush.
+model drop_on_retire {
+    ..send_on_retire;
+    const SEND_ON_RETIRE = false;
+    invariants = [State::flush_delivers];
+    expect = invariant(State::flush_delivers);
+}
+
+// The first version also queued the reused slot twice: the new flow's record
+// started clean while the slot was still on the list.
+model queued_twice {
+    ..send_on_retire;
+    const SEND_ON_RETIRE = false;
+    invariants = [State::queued_once];
+    expect = invariant(State::queued_once);
+}

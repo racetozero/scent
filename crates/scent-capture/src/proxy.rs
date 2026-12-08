@@ -1,0 +1,442 @@
+//! A logging HTTP proxy for `scent run --proxy`.
+//!
+//! It needs no rights at all: the traced command gets `HTTPS_PROXY` and
+//! friends pointing here, and every `CONNECT host:port` names a destination
+//! exactly as the application asked for it. The proxy really connects, so a
+//! firewall block shows up as a failed connect with the reason. When the
+//! environment already had a corporate proxy, requests chain through it.
+
+use std::io;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use scent_core::event::{self, Event, ProxyRecord, Status};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HEAD_LIMIT: usize = 64 * 1024;
+
+/// A proxy that this proxy forwards to (`http://[user:password@]host:port`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    pub host: String,
+    pub port: u16,
+    /// `Proxy-Authorization` value for a proxy that needs a login.
+    auth: Option<String>,
+}
+
+impl Upstream {
+    /// Read `http://[user:password@]host[:port][/]`. Returns `None` for other
+    /// schemes.
+    pub fn parse(url: &str) -> Option<Self> {
+        let rest = url.trim().strip_prefix("http://")?;
+        let authority = rest.split('/').next()?;
+        let (userinfo, hostport) = match authority.rsplit_once('@') {
+            Some((userinfo, hostport)) => (Some(userinfo), hostport),
+            None => (None, authority),
+        };
+        let (host, port) = split_authority(hostport, 80)?;
+        (!host.is_empty()).then(|| Self {
+            host,
+            port,
+            auth: userinfo.map(|u| format!("Basic {}", base64(&percent_decode(u)))),
+        })
+    }
+
+    fn auth_header(&self) -> String {
+        self.auth
+            .as_ref()
+            .map(|auth| format!("Proxy-Authorization: {auth}\r\n"))
+            .unwrap_or_default()
+    }
+}
+
+/// `p%40ss` -> `p@ss`: URLs encode reserved characters of a password.
+fn percent_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Standard base64 with padding (for `Proxy-Authorization: Basic`).
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                char::from(ABC[(n >> (18 - 6 * i) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+pub fn status_of(error: &io::Error) -> Status {
+    match error.kind() {
+        io::ErrorKind::ConnectionRefused => Status::Refused,
+        io::ErrorKind::TimedOut => Status::NoReply,
+        io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => Status::Unreachable,
+        io::ErrorKind::PermissionDenied => Status::Rejected,
+        io::ErrorKind::ConnectionReset => Status::Reset,
+        _ => Status::Failed,
+    }
+}
+
+/// Start the proxy on 127.0.0.1 and an ephemeral port; returns its address.
+pub async fn start(tx: crate::Sender, upstream: Option<Upstream>) -> io::Result<SocketAddr> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        loop {
+            let client = match listener.accept().await {
+                Ok((client, _)) => client,
+                // Out of file descriptors (EMFILE) is temporary: keep serving.
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
+            let tx = tx.clone();
+            let upstream = upstream.clone();
+            tokio::spawn(async move {
+                let _ = handle(client, tx, upstream).await;
+            });
+        }
+    });
+    Ok(addr)
+}
+
+async fn read_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let mut head = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        head.extend_from_slice(&chunk[..n]);
+        if memchr_find(&head, b"\r\n\r\n").is_some() {
+            return Ok(head);
+        }
+        if head.len() > HEAD_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request head too large",
+            ));
+        }
+    }
+}
+
+fn memchr_find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn split_authority(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = after
+            .strip_prefix(':')
+            .map_or(Some(default_port), |p| p.parse().ok())?;
+        return Some((host.to_owned(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => Some((host.to_owned(), port.parse().ok()?)),
+        None => Some((authority.to_owned(), default_port)),
+    }
+}
+
+async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await {
+        Ok(result) => result,
+        Err(_) => Err(io::ErrorKind::TimedOut.into()),
+    }
+}
+
+async fn connect_via(upstream: &Upstream, host: &str, port: u16) -> io::Result<TcpStream> {
+    let mut stream = connect(&upstream.host, upstream.port).await?;
+    let target = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    stream
+        .write_all(
+            format!(
+                "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{}\r\n",
+                upstream.auth_header()
+            )
+            .as_bytes(),
+        )
+        .await?;
+    let head = read_head(&mut stream).await?;
+    let status = head.split(|&b| b == b' ').nth(1).unwrap_or_default();
+    if status == b"200" {
+        Ok(stream)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "the upstream proxy answered {}",
+                String::from_utf8_lossy(head.split(|&b| b == b'\r').next().unwrap_or_default())
+            ),
+        ))
+    }
+}
+
+async fn handle(
+    mut client: TcpStream,
+    tx: crate::Sender,
+    upstream: Option<Upstream>,
+) -> io::Result<()> {
+    let head = read_head(&mut client).await?;
+    let end = memchr_find(&head, b"\r\n\r\n").map_or(head.len(), |n| n + 4);
+    let line_end = memchr_find(&head, b"\r\n").unwrap_or(end);
+    let line = String::from_utf8_lossy(&head[..line_end]).into_owned();
+    let mut parts = line.split(' ');
+    let method = parts.next().unwrap_or_default().to_owned();
+    let target = parts.next().unwrap_or_default().to_owned();
+    let version = parts.next().unwrap_or("HTTP/1.1").to_owned();
+
+    let (host, port, rewritten) = if method == "CONNECT" {
+        let Some((host, port)) = split_authority(&target, 443) else {
+            client
+                .write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                .await?;
+            return Ok(());
+        };
+        (host, port, None)
+    } else if let Some(rest) = target.strip_prefix("http://") {
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let Some((host, port)) = split_authority(authority, 80) else {
+            client
+                .write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                .await?;
+            return Ok(());
+        };
+        // Forward one request per connection: drop proxy headers, close
+        // after, so every request is recorded. An upstream proxy needs the
+        // absolute URL and its own login.
+        let path = if path.is_empty() { "/" } else { path };
+        let mut request = match &upstream {
+            Some(up) => format!("{method} {target} {version}\r\n{}", up.auth_header()),
+            None => format!("{method} {path} {version}\r\n"),
+        };
+        for header in String::from_utf8_lossy(&head[line_end + 2..end]).split("\r\n") {
+            let lower = header.to_ascii_lowercase();
+            if header.is_empty() || lower.starts_with("proxy-") || lower.starts_with("connection:")
+            {
+                continue;
+            }
+            request.push_str(header);
+            request.push_str("\r\n");
+        }
+        request.push_str("Connection: close\r\n\r\n");
+        let mut bytes = request.into_bytes();
+        bytes.extend_from_slice(&head[end..]);
+        (host, port, Some(bytes))
+    } else {
+        let body = "scent proxy: use an absolute URL or CONNECT";
+        client
+            .write_all(
+                format!("HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    .as_bytes(),
+            )
+            .await?;
+        return Ok(());
+    };
+
+    let started = event::now();
+    let result = match (&upstream, &rewritten) {
+        (Some(up), None) => connect_via(up, &host, port).await,
+        (Some(up), Some(_)) => connect(&up.host, up.port).await,
+        (None, _) => connect(&host, port).await,
+    };
+    let mut record = ProxyRecord {
+        ts: started,
+        host: host.to_ascii_lowercase(),
+        port,
+        ip: None,
+        status: Status::Open,
+        error: None,
+        method: method.clone(),
+        tx_bytes: 0,
+        rx_bytes: 0,
+    };
+    let mut server = match result {
+        Ok(server) => {
+            if upstream.is_none() {
+                record.ip = server.peer_addr().ok().map(|a| a.ip());
+            }
+            server
+        }
+        Err(error) => {
+            record.status = status_of(&error);
+            record.error = Some(error.to_string());
+            tx.send(vec![Event::Proxy(record)]).await;
+            let body = format!("scent proxy could not reach {host}:{port}: {error}\n");
+            client
+                .write_all(format!("HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes())
+                .await?;
+            return Ok(());
+        }
+    };
+    tx.send(vec![Event::Proxy(record)]).await;
+    match rewritten {
+        None => {
+            client
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await?;
+            // Bytes the client sent after the head belong to the tunnel.
+            if end < head.len() {
+                server.write_all(&head[end..]).await?;
+            }
+        }
+        Some(bytes) => server.write_all(&bytes).await?,
+    }
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_upstream_urls() {
+        assert_eq!(
+            Upstream::parse("http://user:pw@proxy.corp:3128/"),
+            Some(Upstream {
+                host: "proxy.corp".into(),
+                port: 3128,
+                auth: Some("Basic dXNlcjpwdw==".into()),
+            })
+        );
+        assert_eq!(
+            Upstream::parse("http://proxy"),
+            Some(Upstream {
+                host: "proxy".into(),
+                port: 80,
+                auth: None,
+            })
+        );
+        assert_eq!(Upstream::parse("http://[::1]").map(|u| u.port), Some(80));
+        assert_eq!(percent_decode("p%40ss%"), b"p@ss%");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc"), "YWJj");
+        assert_eq!(Upstream::parse("socks5://x:1"), None);
+        assert_eq!(
+            split_authority("[::1]:8443", 443),
+            Some(("::1".into(), 8443))
+        );
+        assert_eq!(
+            split_authority("example.com", 443),
+            Some(("example.com".into(), 443))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_upstream_proxy_gets_its_login() {
+        let corp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let corp_port = corp.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = corp.accept().await.unwrap();
+            let head = read_head(&mut s).await.unwrap();
+            let reply: &[u8] =
+                if memchr_find(&head, b"Proxy-Authorization: Basic dXNlcjpwdw==").is_some() {
+                    b"HTTP/1.1 200 OK\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"
+                };
+            s.write_all(reply).await.unwrap();
+        });
+        let upstream = Upstream::parse(&format!("http://user:pw@127.0.0.1:{corp_port}"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let proxy = start(crate::Sender::new(tx, 0), upstream).await.unwrap();
+        let mut client = TcpStream::connect(proxy).await.unwrap();
+        client
+            .write_all(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let Some((_, batch)) = rx.recv().await else {
+            panic!("no record")
+        };
+        let Event::Proxy(record) = &batch[0] else {
+            panic!("{batch:?}")
+        };
+        assert_eq!(record.status, Status::Open, "{record:?}");
+    }
+
+    #[tokio::test]
+    async fn tunnels_and_records_connects() {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = target.accept().await.unwrap();
+            let mut buf = [0u8; 4];
+            s.read_exact(&mut buf).await.unwrap();
+            s.write_all(b"pong").await.unwrap();
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let proxy = start(crate::Sender::new(tx, 0), None).await.unwrap();
+        let mut client = TcpStream::connect(proxy).await.unwrap();
+        client
+            .write_all(format!("CONNECT 127.0.0.1:{target_port} HTTP/1.1\r\n\r\nping").as_bytes())
+            .await
+            .unwrap();
+        let mut reply = vec![0u8; 39 + 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert!(reply.starts_with(b"HTTP/1.1 200"));
+        assert!(reply.ends_with(b"pong"));
+        let Some((_, batch)) = rx.recv().await else {
+            panic!("no record")
+        };
+        let Event::Proxy(record) = &batch[0] else {
+            panic!("{batch:?}")
+        };
+        assert_eq!((record.port, record.status), (target_port, Status::Open));
+
+        // A closed port: the proxy answers 502 and records a refusal.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let mut client = TcpStream::connect(proxy).await.unwrap();
+        client
+            .write_all(format!("CONNECT 127.0.0.1:{closed_port} HTTP/1.1\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).await.unwrap();
+        assert!(reply.starts_with(b"HTTP/1.1 502"));
+        let Some((_, batch)) = rx.recv().await else {
+            panic!("no record")
+        };
+        let Event::Proxy(record) = &batch[0] else {
+            panic!("{batch:?}")
+        };
+        assert_eq!(record.status, Status::Refused);
+    }
+}

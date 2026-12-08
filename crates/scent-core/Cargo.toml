@@ -1,0 +1,28 @@
+[package]
+name = "scent-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Platform-free core of scent: packet parsing, flow tracking, DNS/TLS name extraction, and allowlist reports"
+keywords = ["network", "firewall", "egress", "pcap", "kubernetes"]
+categories = ["network-programming"]
+
+[lints]
+workspace = true
+
+[dependencies]
+foldhash.workspace = true
+memchr.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false }
+
+[[bench]]
+name = "ingest"
+harness = false

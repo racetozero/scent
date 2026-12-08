@@ -1,0 +1,22 @@
+[package]
+name = "scent-k8s"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Kubernetes side of scent: resolve workloads to pods, inject capture probes, and stream their events"
+keywords = ["kubernetes", "network", "egress", "firewall"]
+categories = ["network-programming"]
+
+[lints]
+workspace = true
+
+[dependencies]
+scent-core.workspace = true
+k8s-openapi.workspace = true
+kube.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

@@ -1,0 +1,185 @@
+// Node probes of `scent k8s --via node`
+// (crates/scent-k8s/src/lib.rs `start_node`, crates/scent/src/k8s.rs `Manager`).
+//
+// scent creates a privileged probe object on the node of each target pod,
+// waits for it to run, attaches to its stdin and stdout, and deletes it when
+// it stops. The probe exits when its stdin closes, or when nobody attaches
+// within its start timeout.
+//
+// The client can stop being able to clean up at any step:
+//   - it crashes, is killed, or its runtime ends;
+//   - it loses track of one probe: a start task canceled at the stop
+//     deadline, an early return before the stop signal, a detached stop task
+//     cut off at exit (`abandon`).
+//
+// Question: once the client is gone, does every probe object disappear?
+//
+// A bare pod (the first design) stays forever after its probe exits. A Job
+// with `ttlSecondsAfterFinished: 0` (the fix) is deleted by Kubernetes once
+// its probe exits, whatever the client did.
+
+type Pod;
+
+const SELF_CLEANING: Bool;
+
+type Object = | Absent | Created | Running | Finished
+
+type Stdin = | Waiting | Attached | Closed
+
+struct State {
+    object: Map<Pod, Object>,
+    stdin: Map<Pod, Stdin>,
+    alive: Bool,
+    stopping: Bool,
+    // Probes the client still holds and will delete when it stops.
+    tracked: Set<Pod>,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            object: { p -> Absent for p: Pod },
+            stdin: { p -> Waiting for p: Pod },
+            alive: true,
+            stopping: false,
+            tracked: {},
+        }
+    }
+
+    // The client.
+
+    action create(self, p: Pod) -> State {
+        require self.alive && !self.stopping;
+        require self.object[p] == Absent && self.stdin[p] == Waiting;
+        Self { ..self, object: self.object.update(p, Created), tracked: self.tracked | {p} }
+    }
+
+    action attach(self, p: Pod) -> State {
+        require self.alive && p in self.tracked;
+        require self.object[p] == Running && self.stdin[p] == Waiting;
+        Self { ..self, stdin: self.stdin.update(p, Attached) }
+    }
+
+    // The client drops a probe without deleting it. Dropping the attach
+    // connection closes the probe's stdin.
+    action abandon(self, p: Pod) -> State {
+        require self.alive && p in self.tracked;
+        let stdin = if self.stdin[p] == Attached { Closed } else { self.stdin[p] };
+        Self { ..self, tracked: self.tracked - {p}, stdin: self.stdin.update(p, stdin) }
+    }
+
+    action begin_stop(self) -> State {
+        require self.alive && !self.stopping;
+        Self { ..self, stopping: true }
+    }
+
+    // A normal stop detaches and deletes each probe it holds.
+    action delete(self, p: Pod) -> State {
+        require self.alive && self.stopping && p in self.tracked;
+        let stdin = if self.stdin[p] == Attached { Closed } else { self.stdin[p] };
+        Self {
+            ..self,
+            tracked: self.tracked - {p},
+            object: self.object.update(p, Absent),
+            stdin: self.stdin.update(p, stdin),
+        }
+    }
+
+    action exit(self) -> State {
+        require self.alive && self.stopping && self.tracked.len() == 0;
+        Self { ..self, alive: false }
+    }
+
+    // A crash at any step closes every attach connection.
+    action crash(self) -> State {
+        require self.alive;
+        Self {
+            ..self,
+            alive: false,
+            tracked: {},
+            stdin: { p -> (if self.stdin[p] == Attached { Closed } else { self.stdin[p] }) for p: Pod },
+        }
+    }
+
+    // The cluster.
+
+    action start(self, p: Pod) -> State {
+        require self.object[p] == Created;
+        Self { ..self, object: self.object.update(p, Running) }
+    }
+
+    // The probe sees stdin close (stdinOnce) and exits.
+    action probe_exits(self, p: Pod) -> State {
+        require self.object[p] == Running && self.stdin[p] == Closed;
+        Self { ..self, object: self.object.update(p, Finished) }
+    }
+
+    // Nobody sent `start` within the timeout.
+    action probe_times_out(self, p: Pod) -> State {
+        require self.object[p] == Running && self.stdin[p] == Waiting;
+        Self { ..self, object: self.object.update(p, Finished), stdin: self.stdin.update(p, Closed) }
+    }
+
+    // The TTL controller deletes a finished Job and its pod.
+    action ttl_delete(self, p: Pod) -> State {
+        require SELF_CLEANING && self.object[p] == Finished;
+        Self { ..self, object: self.object.update(p, Absent) }
+    }
+
+    action next(self) -> State {
+        any {
+            self.begin_stop(),
+            self.exit(),
+            self.crash(),
+            any p: Pod {
+                any {
+                    self.create(p),
+                    self.attach(p),
+                    self.abandon(p),
+                    self.delete(p),
+                    self.start(p),
+                    self.probe_exits(p),
+                    self.probe_times_out(p),
+                    self.ttl_delete(p),
+                }
+            },
+        }
+    }
+
+    fn gone(self) -> Bool {
+        !self.alive
+    }
+
+    fn clean(self) -> Bool {
+        all p: Pod { self.object[p] == Absent }
+    }
+
+    // Once the client is gone, every probe object eventually disappears.
+    fn cleaned_up() -> Temporal {
+        leads_to(State::gone, State::clean)
+    }
+}
+
+// The fix: probes are Jobs that Kubernetes deletes once they finish.
+model jobs {
+    type Pod = {p1, p2};
+    const SELF_CLEANING = true;
+    init = State::init;
+    next = State::next;
+    properties = [State::cleaned_up];
+    fairness = [
+        all p: Pod { weakly_fair(|s: State| s.start(p)) },
+        all p: Pod { weakly_fair(|s: State| s.probe_exits(p)) },
+        all p: Pod { weakly_fair(|s: State| s.probe_times_out(p)) },
+        all p: Pod { weakly_fair(|s: State| s.ttl_delete(p)) },
+    ];
+    deadlock = false;
+}
+
+// The first design: bare pods that only the client deletes. A crash after
+// `create` leaves the pod forever.
+model bare_pods {
+    ..jobs;
+    const SELF_CLEANING = false;
+    expect = property(State::cleaned_up);
+}

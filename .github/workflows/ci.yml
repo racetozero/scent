@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Keep local agent files out of Git
+        if: runner.os != 'Windows'
+        run: |
+          if git ls-files | grep -E '(^|/)\.agent/|(^|/)(AGENTS|CLAUDE)\.md$'; then
+            echo 'Local agent files must not be tracked' >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: cargo-nextest
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo nextest run --workspace --profile ci
+      - name: Agent envelope for a bad flag
+        shell: bash
+        run: |
+          cargo build -p scent
+          out="$(target/debug/scent --agent watch --no-such-flag || true)"
+          echo "$out"
+          [[ "$out" == *'"ok":false'* ]]
+
+  # Packet capture for real against a peer container that accepts, refuses,
+  # rejects and drops, under sudo on a Linux runner.
+  capture-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build -p scent
+      - name: Capture allowed, refused, rejected and dropped attempts
+        run: sudo sh tests/capture_test.sh target/debug/scent
+
+  # The probe in a real cluster: ephemeral containers, node mode, and a
+  # killed scent (tests/kind_test.sh, the same script as `just k8s-test`).
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        with:
+          install_only: true
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: sh tests/kind_test.sh
+
+  # Spock models, Lean proofs, and the Rust code checked against both
+  # (docs/formal-verification.md).
+  formal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install Spock
+        run: cargo install --locked spock-cli --version 0.13.0
+      - name: Install Lean (the version in formal/lean/lean-toolchain)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/36ddaff586712bd1b667caf5ee2a55137eb5a89a/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Spock models
+        run: spock test formal/spock
+      - name: Lean proofs and axioms
+        run: sh formal/lean/audit.sh
+      - name: Rust against the Lean model and the Spock spec
+        env:
+          SCENT_REQUIRE_FORMAL: '1'
+        run: |
+          cargo test -p scent-core --test lean_model
+          cargo test -p scent-core tracker_runs_conform
+
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check shell installer
+        if: runner.os != 'Windows'
+        run: |
+          bash -n install.sh
+          sh tests/installer_regression.sh
+      - name: Check shell scripts with ShellCheck
+        if: runner.os == 'Linux'
+        run: shellcheck -x install.sh tests/installer_regression.sh scripts/release.sh
+      - name: Check PowerShell installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/installer_regression.ps1

@@ -1,0 +1,10 @@
+name = "scent_model"
+version = "0.1.0"
+defaultTargets = ["ScentModel", "scent-model"]
+
+[[lean_lib]]
+name = "ScentModel"
+
+[[lean_exe]]
+name = "scent-model"
+root = "Main"

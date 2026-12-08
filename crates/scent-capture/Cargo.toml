@@ -1,0 +1,42 @@
+[package]
+name = "scent-capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Capture backends for scent: Linux AF_PACKET, macOS PKTAP, socket tables, process attribution and a logging proxy"
+keywords = ["network", "packet-capture", "firewall", "egress"]
+categories = ["network-programming"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Packet capture on Windows through Npcap. Building needs the Npcap SDK
+# (set LIB to its Lib\x64 folder); running needs Npcap installed.
+npcap = ["dep:pcap"]
+
+[dependencies]
+scent-core.workspace = true
+if-addrs.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix.workspace = true
+socket2 = { version = "0.6", features = ["all"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+pcap.workspace = true
+netstat2.workspace = true
+sysinfo.workspace = true
+nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+pcap = { workspace = true, optional = true }
+netstat2.workspace = true
+sysinfo.workspace = true

@@ -1,0 +1,160 @@
+// Stopping a capture (crates/scent-capture/src/lib.rs `Capture::stop`).
+//
+// A capture thread sends event batches into a bounded channel and blocks
+// when it is full (`blocking_send`). To stop, the caller sets the stop flag
+// and joins the thread; the thread sends its last batch and ends. The
+// callers differ in what they do while they wait:
+//   - `scent watch/run/report` and the k8s probe drain the channel while
+//     they join (crates/scent/src/capture.rs `stop`, probe.rs);
+//   - `scent doctor` never reads the channel; it now closes it first.
+//
+// Questions: does every stop end, from every state the capture can be in?
+// When it ends, has the caller applied every batch the thread sent?
+
+const CAP: Int;
+const BATCHES: Int;
+
+// The caller reads the channel while it joins.
+const DRAIN: Bool;
+// The caller closes its end of the channel before it joins.
+const CLOSE_FIRST: Bool;
+// A task between the thread and the caller relays batches into the caller's
+// channel (the first version: `session::forward`), or the thread sends into
+// it directly (now: `scent_capture::Sender` tags each batch).
+const HOP: Bool;
+
+type Thread = | Capturing | Ended
+type Caller = | Reading | Joining | Done
+
+struct State {
+    hop: 0..=CAP,
+    queue: 0..=CAP,
+    made: 0..=BATCHES + 1,
+    applied: 0..=BATCHES + 1,
+    sent: 0..=BATCHES,
+    stop: Bool,
+    open: Bool,
+    thread: Thread,
+    caller: Caller,
+}
+
+impl State {
+    action init() -> State {
+        State { hop: 0, queue: 0, made: 0, applied: 0, sent: 0, stop: false, open: true, thread: Capturing, caller: Reading }
+    }
+
+    // Put one batch where the thread sends: the relay's channel or the caller's.
+    fn put(self) -> State {
+        if HOP {
+            Self { ..self, hop: self.hop + 1, made: self.made + 1 }
+        } else {
+            Self { ..self, queue: self.queue + 1, made: self.made + 1 }
+        }
+    }
+
+    fn room(self) -> Bool {
+        if HOP { self.hop < CAP } else { self.queue < CAP }
+    }
+
+    // A flush. With the channel full the thread blocks: no step.
+    action send(self) -> State {
+        require self.thread == Capturing && !self.stop && self.open;
+        require self.sent < BATCHES && self.room();
+        Self { ..self.put(), sent: self.sent + 1 }
+    }
+
+    // A send into a closed channel fails and the thread ends.
+    action send_fails(self) -> State {
+        require self.thread == Capturing && !self.open;
+        Self { ..self, thread: Ended }
+    }
+
+    // On the stop flag the thread sends its last batch, then ends.
+    action last_send(self) -> State {
+        require self.thread == Capturing && self.stop && self.open && self.room();
+        Self { ..self.put(), thread: Ended }
+    }
+
+    action relay(self) -> State {
+        require HOP && self.open && self.hop > 0 && self.queue < CAP;
+        Self { ..self, hop: self.hop - 1, queue: self.queue + 1 }
+    }
+
+    action read(self) -> State {
+        require self.open && self.queue > 0;
+        require self.caller == Reading || (self.caller == Joining && DRAIN);
+        Self { ..self, queue: self.queue - 1, applied: self.applied + 1 }
+    }
+
+    // The caller stops reading for a while (the report is being built, or
+    // nobody reads at all, as in `doctor`).
+    action begin_stop(self) -> State {
+        require self.caller == Reading;
+        Self { ..self, stop: true, caller: Joining, open: self.open && !CLOSE_FIRST }
+    }
+
+    // Joined; then apply what is queued (`Session::drain`).
+    action joined(self) -> State {
+        require self.caller == Joining && self.thread == Ended;
+        let left = if self.open { self.queue } else { 0 };
+        Self { ..self, caller: Done, queue: 0, applied: self.applied + left }
+    }
+
+    action next(self) -> State {
+        any {
+            self.send(),
+            self.send_fails(),
+            self.last_send(),
+            self.relay(),
+            self.read(),
+            self.begin_stop(),
+            self.joined(),
+        }
+    }
+
+    fn done(self) -> Bool {
+        self.caller == Done
+    }
+
+    // A caller that reads gets every batch, the last one included.
+    fn nothing_lost(self) -> Bool {
+        (self.caller == Done && DRAIN) ==> self.applied == self.made
+    }
+}
+
+// Session::stop and the probe: drain while joining.
+model drain {
+    const CAP = 2;
+    const BATCHES = 4;
+    const DRAIN = true;
+    const CLOSE_FIRST = false;
+    const HOP = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::nothing_lost];
+    terminal = State::done;
+}
+
+// The first version: the relay may still hold the last batch when the join
+// returns, and the drain does not see it.
+model forward_hop {
+    ..drain;
+    const HOP = true;
+    expect = invariant(State::nothing_lost);
+}
+
+// doctor now: close the channel, then join.
+model close_first {
+    ..drain;
+    const DRAIN = false;
+    const CLOSE_FIRST = true;
+}
+
+// doctor before: join without reading. A full channel blocks the thread's
+// last send, and the join waits for it forever.
+model join_only {
+    ..drain;
+    const DRAIN = false;
+    const CLOSE_FIRST = false;
+    expect = deadlock;
+}

@@ -1,0 +1,6 @@
+# Release image from the static musl binaries that dist built.
+# .github/workflows/image.yml places them in dist/<arch>/scent.
+FROM scratch
+ARG TARGETARCH
+COPY dist/${TARGETARCH}/scent /scent
+ENTRYPOINT ["/scent"]
