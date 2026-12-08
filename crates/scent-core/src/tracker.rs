@@ -192,22 +192,24 @@ fn timed_out((client, server, _): DnsKey, pending: Pending) -> Event {
 }
 
 /// A [`FlowKey`] packed into integers for the flow index: hashing and
-/// comparing three integers costs a fraction of the enum-rich `FlowKey`.
+/// comparing five integers costs a fraction of the enum-rich `FlowKey`.
 /// IPv4 addresses take the low 32 bits; the family is part of `rest`, so an
-/// IPv4 flow never equals an IPv6 one.
+/// IPv4 flow never equals an IPv6 one. `u64` halves, not `u128`, keep the
+/// index entry at 48 bytes (a `u128` is 16-byte aligned on most targets).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
-    local: u128,
-    remote: u128,
-    /// Local port, remote port, IPv6 bit, protocol bit.
+    local: [u64; 2],
+    remote: [u64; 2],
+    /// Local port, remote port, IPv6 bits, protocol bit.
     rest: u64,
 }
 
-fn ip_bits(ip: IpAddr) -> (u128, u64) {
-    match ip {
+fn ip_bits(ip: IpAddr) -> ([u64; 2], u64) {
+    let (bits, v6) = match ip {
         IpAddr::V4(v4) => (u128::from(u32::from(v4)), 0),
         IpAddr::V6(v6) => (u128::from(v6), 1),
-    }
+    };
+    ([(bits >> 64) as u64, bits as u64], v6)
 }
 
 impl Key {

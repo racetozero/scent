@@ -52,7 +52,12 @@ fn main() {
     let flows: u32 = std::env::args()
         .nth(1)
         .and_then(|n| n.parse().ok())
-        .expect("usage: flow_memory <flows>, such as flow_memory 100000");
+        .expect("usage: flow_memory <flows> [names], such as flow_memory 100000 1000");
+    let names: u32 = std::env::args()
+        .nth(2)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1000)
+        .max(1);
     let me = [10, 0, 0, 2];
     let mut tracker = Tracker::new(Config::default());
     tracker.set_local([IpAddr::V4(Ipv4Addr::from(me))]);
@@ -61,7 +66,7 @@ fn main() {
     let mut events: Vec<Event> = Vec::new();
     let t0 = 1_765_000_000 * SECOND;
     for i in 0..flows {
-        // 1000 names over 65536 addresses: CDN-like sharing.
+        // `names` names (1000 by default) over the addresses: CDN-like sharing.
         let remote = [
             100,
             64 + (i >> 24) as u8 % 64,
@@ -78,7 +83,7 @@ fn main() {
             Link::Raw,
             &tcp(remote, 443, me, port, SYN | ACK, b""),
         );
-        let name = format!("svc{}.example.com", i % 1000);
+        let name = format!("svc{}.example.com", i % names);
         tracker.ingest(
             &meta,
             Link::Raw,

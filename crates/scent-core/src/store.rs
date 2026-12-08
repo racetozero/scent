@@ -173,9 +173,6 @@ pub struct Store {
     /// so an owner only applies to flows active around that time.
     owners: HashMap<(SourceId, Proto, Endpoint), OwnerSeen, RandomState>,
     by_local: HashMap<(SourceId, Proto, Endpoint), Vec<u32>, RandomState>,
-    /// One shared string per host name, so the rows of a busy destination
-    /// do not each hold a copy.
-    hosts: HashSet<Arc<str>, RandomState>,
     procs: HashMap<(SourceId, u32), ProcInfo, RandomState>,
     in_scope: std::cell::RefCell<HashMap<(SourceId, u32), bool, RandomState>>,
     pub proxies: Vec<(SourceId, ProxyRecord)>,
@@ -446,18 +443,10 @@ impl Store {
     /// answer for its remote address closest before it started.
     fn name_row(&mut self, at: u32) {
         let row = &self.rows[at as usize];
-        let mut intern = |name: &str| match self.hosts.get(name) {
-            Some(shared) => shared.clone(),
-            None => {
-                let shared: Arc<str> = Arc::from(name);
-                self.hosts.insert(shared.clone());
-                shared
-            }
-        };
         let (host, via) = if let Some(sni) = &row.flow.sni {
-            (Some(intern(sni)), Via::Sni)
+            (Some(Arc::<str>::from(sni.as_str())), Via::Sni)
         } else if let Some(host) = &row.flow.http_host {
-            (Some(intern(host)), Via::Http)
+            (Some(Arc::<str>::from(host.as_str())), Via::Http)
         } else if row.flow.direction == Direction::Egress {
             match self.dns_name(row.source, &row.flow.key.remote.ip, row.flow.first_seen) {
                 Some(name) => (Some(name), Via::Dns),
