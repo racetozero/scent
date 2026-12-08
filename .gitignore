@@ -299,3 +299,4 @@ __pycache__/
 /fuzz/artifacts/
 /fuzz/logs/
 /fuzz/coverage/
+/scripts/kernel-bench/target/

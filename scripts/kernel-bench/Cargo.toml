@@ -1,0 +1,15 @@
+[package]
+name = "kernel-bench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+nix = { version = "0.32", features = ["socket", "net", "uio", "time"] }
+socket2 = { version = "0.6", features = ["all"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# Not part of the main workspace.
+[workspace]
