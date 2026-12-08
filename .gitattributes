@@ -1,0 +1,4 @@
+# LF line endings in every checkout, Windows too: the binary embeds the agent
+# skills, which must equal .agents/skills byte for byte, and shell scripts must
+# run when a Windows checkout is copied into a Linux container.
+* text=auto eol=lf

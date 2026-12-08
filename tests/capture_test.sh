@@ -74,6 +74,11 @@ check "(.data.destinations + (.data.unattributed // []))[] | select(.name == \"$
 check ".data.destinations[] | select(.name == \"$peer\" and .port == 8083 and .status == \"no_reply\")" "a silent drop is no reply"
 check '[.data.destinations[] | select(.processes | index("curl"))] | length >= 2' "slower attempts are attributed to curl"
 if [ "$failed" -ne 0 ]; then
-    jq '(.data.destinations + (.data.unattributed // []))[] | {name, port, status, verdict, via, processes}' "$result"
+    echo "destinations:"
+    jq -c '.data.destinations[] | {name, port, status, verdict, via, processes}' "$result"
+    echo "unattributed:"
+    jq -c '(.data.unattributed // [])[] | {name, port, status, verdict, via}' "$result"
+    echo "capture:"
+    jq -c '{warnings: .data.meta.warnings, sources: .data.meta.sources, meta: .meta}' "$result"
     exit 1
 fi

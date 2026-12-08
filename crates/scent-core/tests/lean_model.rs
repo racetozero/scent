@@ -171,8 +171,10 @@ fn ipv4_cases(out: &mut Vec<Case>) {
 #[test]
 fn rust_matches_the_lean_model() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../formal/lean");
+    // From formal/lean: elan picks the Lean version from its lean-toolchain.
     let available = Command::new("lake")
         .arg("--version")
+        .current_dir(dir)
         .output()
         .is_ok_and(|o| o.status.success());
     if !available {

@@ -239,7 +239,10 @@ pub enum Target {
     Destination(Box<Destination>),
     /// A flow, by source and id: row positions change when old rows merge.
     Flow(u16, u64),
-    Process { source: u16, pid: Option<u32> },
+    Process {
+        source: u16,
+        pid: Option<u32>,
+    },
     Pod(u16),
     Dns(usize),
     Log,

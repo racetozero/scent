@@ -1,9 +1,9 @@
 default:
     @just --list
 
-# Run every Rust test.
+# Run every Rust test (nextest; doc tests need cargo test).
 test:
-    @cargo nextest run --workspace
+    @cargo nextest run --workspace --all-targets
     @cargo test --workspace --doc
 
 # Format, lint with warnings as errors (this OS, Linux musl and Windows), and test.
@@ -13,7 +13,7 @@ check: test
     cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
     just linux "cargo clippy --workspace --all-targets -- -D warnings"
 
-# Run a command in a Linux (musl) build container: just linux "cargo test --workspace"
+# Run a command in a Linux (musl) build container: just linux "cargo build -p scent"
 linux CMD:
     docker run --rm -v "$PWD":/src -v scent-cargo:/usr/local/cargo/registry -w /src -e CARGO_TARGET_DIR=/src/target/linux rust:alpine sh -c 'apk add -q musl-dev && {{CMD}}'
 
@@ -30,8 +30,7 @@ k8s-test:
 verify:
     spock test formal/spock
     sh formal/lean/audit.sh
-    SCENT_REQUIRE_FORMAL=1 cargo test -p scent-core --test lean_model
-    SCENT_REQUIRE_FORMAL=1 cargo test -p scent-core tracker_runs_conform
+    SCENT_REQUIRE_FORMAL=1 cargo nextest run -p scent-core -E 'binary(lean_model) | test(tracker_runs_conform)'
 
 # Measure the per-packet cost of the flow tracker.
 bench:

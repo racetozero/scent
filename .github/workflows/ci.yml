@@ -100,12 +100,13 @@ jobs:
         run: spock test formal/spock
       - name: Lean proofs and axioms
         run: sh formal/lean/audit.sh
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: cargo-nextest
       - name: Rust against the Lean model and the Spock spec
         env:
           SCENT_REQUIRE_FORMAL: '1'
-        run: |
-          cargo test -p scent-core --test lean_model
-          cargo test -p scent-core tracker_runs_conform
+        run: cargo nextest run -p scent-core --profile ci -E 'binary(lean_model) | test(tracker_runs_conform)'
 
   installer:
     strategy:
