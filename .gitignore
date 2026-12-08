@@ -292,3 +292,10 @@ __pycache__/
 /scent-*.md
 /scent-*.csv
 /scent-*.json
+
+# Fuzzing: build output, corpora, crash inputs and logs (see fuzz/README.md)
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/logs/
+/fuzz/coverage/

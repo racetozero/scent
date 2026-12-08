@@ -1,0 +1,51 @@
+# Fuzz targets for every parser that reads untrusted bytes, and for the whole
+# pipeline. Its own workspace: it needs nightly (`cargo +nightly fuzz run
+# <target>`), and the main workspace's lints and cross-target checks must not
+# see it. See fuzz/README.md.
+[package]
+name = "scent-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ring = "0.17"
+serde_json = "1"
+scent-core = { path = "../crates/scent-core" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "tracker"
+path = "fuzz_targets/tracker.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "names"
+path = "fuzz_targets/names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "quic_frames"
+path = "fuzz_targets/quic_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false
