@@ -558,6 +558,23 @@ pub(crate) fn spawn_poller(options: &Options, shared: Arc<Shared>) -> JoinHandle
 }
 
 #[cfg(all(test, target_os = "linux"))]
+mod properties {
+    use super::imp::parse_table;
+    use proptest::prelude::*;
+    use scent_core::event::Proto;
+
+    proptest! {
+        /// Any text in place of /proc/net/tcp is safe.
+        #[test]
+        fn any_socket_table_text_is_safe(text in "(?s)[0-9A-Fa-f: \n]{0,400}|(?s).{0,200}") {
+            let mut out = Vec::new();
+            parse_table(&text, Proto::Tcp, &mut out);
+            parse_table(&text, Proto::Udp, &mut out);
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::imp::parse_table;
     use super::*;

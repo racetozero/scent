@@ -307,6 +307,28 @@ pub(crate) fn spawn_devices(
 }
 
 #[cfg(all(test, target_os = "macos"))]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Any bytes in front of a packet are safe, and a header never
+        /// claims more bytes than there are.
+        #[test]
+        fn any_pktap_header_is_safe(data in prop::collection::vec(any::<u8>(), 0..600), len in 0u32..700) {
+            let _ = pktap_header(&data);
+            let mut framed = data.clone();
+            if framed.len() >= 4 {
+                framed[..4].copy_from_slice(&len.to_le_bytes());
+            }
+            if let Some(header) = pktap_header(&framed) {
+                prop_assert!(header.len <= framed.len());
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

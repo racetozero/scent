@@ -41,3 +41,6 @@ nix.workspace = true
 pcap = { workspace = true, optional = true }
 netstat2.workspace = true
 sysinfo.workspace = true
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

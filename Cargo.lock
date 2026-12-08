@@ -2741,6 +2741,7 @@ dependencies = [
  "netstat2",
  "nix 0.32.0",
  "pcap",
+ "proptest",
  "scent-core",
  "serde_json",
  "socket2",

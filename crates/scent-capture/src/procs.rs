@@ -299,6 +299,36 @@ impl Default for Procs {
 }
 
 #[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// cgroup text is read from every process: any text is safe, and an
+        /// embedded container ID or pod UID is found.
+        #[test]
+        fn cgroup_paths_never_panic_and_ids_are_found(
+            noise in "[a-z0-9:/._-]{0,80}",
+            id in "[0-9a-f]{64}",
+            uid in "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        ) {
+            let _ = container_from_cgroup(&noise);
+            let _ = pod_uid_from_cgroup(&noise);
+            let docker = format!("0::/system.slice/docker-{id}.scope");
+            prop_assert_eq!(container_from_cgroup(&docker), Some(id[..12].to_owned()));
+            let pod = format!("0::/kubepods.slice/kubepods-pod{}.slice", uid.replace('-', "_"));
+            prop_assert_eq!(pod_uid_from_cgroup(&pod), Some(uid));
+        }
+
+        #[test]
+        fn any_text_is_safe(text in "(?s).{0,200}") {
+            let _ = container_from_cgroup(&text);
+            let _ = pod_uid_from_cgroup(&text);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

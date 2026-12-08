@@ -61,8 +61,10 @@ fn percent_decode(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
+        // Two hex digits exactly: from_str_radix alone also takes "+f".
         let hex = bytes
             .get(i + 1..i + 3)
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
             .and_then(|h| std::str::from_utf8(h).ok());
         match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
             (b'%', Some(byte)) => {
@@ -333,6 +335,73 @@ async fn handle(
     }
     let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn unbase64(text: &str) -> Vec<u8> {
+        const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let digits: Vec<u32> = text
+            .bytes()
+            .filter(|&b| b != b'=')
+            .map(|b| ABC.iter().position(|&c| c == b).unwrap() as u32)
+            .collect();
+        let mut out = Vec::new();
+        for chunk in digits.chunks(4) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &d)| n | d << (18 - 6 * i));
+            for i in 0..chunk.len().saturating_sub(1) {
+                out.push((n >> (16 - 8 * i)) as u8);
+            }
+        }
+        out
+    }
+
+    proptest! {
+        /// Every byte survives percent-encoding, and text without a valid
+        /// escape is left as it is.
+        #[test]
+        fn percent_decoding_inverts_encoding(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
+            let encoded: String = bytes.iter().map(|b| format!("%{b:02X}")).collect();
+            prop_assert_eq!(percent_decode(&encoded), bytes);
+        }
+
+        #[test]
+        fn percent_decoding_never_panics(text in ".{0,64}") {
+            let _ = percent_decode(&text);
+            if !text.contains('%') {
+                prop_assert_eq!(percent_decode(&text), text.as_bytes());
+            }
+        }
+
+        #[test]
+        fn base64_round_trips(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
+            let text = base64(&bytes);
+            prop_assert_eq!(text.len(), bytes.len().div_ceil(3) * 4);
+            prop_assert_eq!(unbase64(&text), bytes);
+        }
+
+        /// Any string is a URL scent can be given (`--upstream`); a valid
+        /// one gives back its host and port.
+        #[test]
+        fn upstream_urls_parse_or_are_refused(text in ".{0,80}", host in "[a-z][a-z0-9.-]{0,30}", port in any::<u16>()) {
+            let _ = Upstream::parse(&text);
+            let _ = split_authority(&text, 80);
+            let up = Upstream::parse(&format!("http://{host}:{port}/")).unwrap();
+            prop_assert_eq!((up.host.as_str(), up.port), (host.as_str(), port));
+        }
+    }
+
+    #[test]
+    fn a_signed_escape_is_not_a_byte() {
+        assert_eq!(percent_decode("p%+1ss"), b"p%+1ss");
+        assert_eq!(percent_decode("p%40ss"), b"p@ss");
+    }
 }
 
 #[cfg(test)]
