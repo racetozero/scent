@@ -62,7 +62,7 @@ jobs:
   # Packet capture for real against a peer container that accepts, refuses,
   # rejects and drops, under sudo on a Linux runner.
   capture-linux:
-    runs-on: ubuntu-latest
+    runs-on: checklane-2vcpu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -76,7 +76,7 @@ jobs:
   # The probe in a real cluster: ephemeral containers, node mode, and a
   # killed scent (tests/kind_test.sh, the same script as `just k8s-test`).
   kubernetes:
-    runs-on: ubuntu-latest
+    runs-on: checklane-2vcpu
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,7 +92,7 @@ jobs:
   # Spock models, Lean proofs, and the Rust code checked against both
   # (docs/formal-verification.md).
   formal:
-    runs-on: ubuntu-latest
+    runs-on: checklane-2vcpu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
